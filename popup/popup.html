@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Browser Video Downloader</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="hero">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="brand">
+          <div class="logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+              <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#g)" />
+              <path d="M12 10.5v11l9-5.5-9-5.5z" fill="#041016" />
+              <path d="M21 19.5v3h3v-1.2l2.2 1.2v-3l-2.2 1.2V19.5H21z" fill="#041016" opacity=".85" />
+              <defs>
+                <linearGradient id="g" x1="4" y1="4" x2="28" y2="28">
+                  <stop stop-color="#5EEAD4" />
+                  <stop offset="1" stop-color="#22D3EE" />
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>Stream Save</h1>
+            <p class="tagline">Capture HLS · pick quality · download locally</p>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <button type="button" id="btn-refresh" class="btn btn-primary" aria-label="Refresh page and scan for streams">
+            <span class="btn-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12a9 9 0 1 1-2.6-6.3" stroke-linecap="round" />
+                <path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </span>
+            Refresh &amp; Scan
+          </button>
+          <button
+            type="button"
+            id="btn-watch"
+            class="btn btn-ghost"
+            aria-pressed="true"
+            title="Listen for m3u8 network activity"
+          >
+            <span class="pulse" id="watch-pulse" aria-hidden="true"></span>
+            <span id="watch-label">Listening</span>
+          </button>
+        </div>
+      </header>
+
+      <section class="status-bar" id="status-bar" aria-live="polite">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Watching this tab for .m3u8 playlists…</span>
+      </section>
+
+      <main class="main" id="main">
+        <div class="empty" id="empty-state">
+          <div class="empty-art" aria-hidden="true">
+            <div class="wave w1"></div>
+            <div class="wave w2"></div>
+            <div class="wave w3"></div>
+          </div>
+          <h2>No streams yet</h2>
+          <p>
+            Play a video on this page, then hit <strong>Refresh &amp; Scan</strong>. We’ll catch
+            HLS playlists as they load.
+          </p>
+        </div>
+
+        <ul class="stream-list" id="stream-list" hidden></ul>
+      </main>
+
+      <section class="download-panel" id="download-panel" hidden>
+        <div class="download-meta">
+          <span id="download-phase">Downloading…</span>
+          <span id="download-pct">0%</span>
+        </div>
+        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+        <div class="download-actions">
+          <span class="download-speed" id="download-speed"></span>
+          <button type="button" id="btn-cancel" class="btn btn-tiny">Cancel</button>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <button type="button" id="btn-clear" class="linkish" disabled>Clear list</button>
+        <span class="footer-note">No ffmpeg · runs entirely in your browser</span>
+      </footer>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <template id="stream-template">
+      <li class="stream-card">
+        <div class="stream-top">
+          <div class="badges"></div>
+          <time class="stream-time"></time>
+        </div>
+        <p class="stream-url" title=""></p>
+        <div class="stream-meta"></div>
+        <div class="stream-controls">
+          <label class="field">
+            <span>Quality</span>
+            <select class="select quality"></select>
+          </label>
+          <label class="field">
+            <span>Format</span>
+            <select class="select format">
+              <option value="auto">Auto</option>
+              <option value="mp4">MP4</option>
+              <option value="ts">MPEG-TS</option>
+            </select>
+          </label>
+        </div>
+        <button type="button" class="btn btn-download">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 3v12" stroke-linecap="round" />
+            <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M5 21h14" stroke-linecap="round" />
+          </svg>
+          Download
+        </button>
+        <p class="stream-error" hidden></p>
+      </li>
+    </template>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "browser-video-downloader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser extension to detect and download HLS (.m3u8) video streams",
+  "scripts": {
+    "test": "node --test test/",
+    "test:parser": "node --test test/m3u8-parser.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
