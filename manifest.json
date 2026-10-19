@@ -1,14 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Browser Video Downloader",
-  "version": "0.1.0",
-  "description": "Detect and download HLS (.m3u8) video streams from web pages",
+  "version": "0.3.2",
+  "description": "Smart HLS/video detection with quality picker, download options, and optional SOCKS5 proxy",
   "permissions": [
     "webRequest",
+    "webRequestAuthProvider",
     "storage",
     "downloads",
     "tabs",
-    "scripting"
+    "scripting",
+    "proxy",
+    "offscreen"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -19,7 +22,7 @@
   },
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "Browser Video Downloader",
+    "default_title": "Stream Save",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -31,6 +34,13 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/scan.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "browser_specific_settings": {
     "gecko": {
       "id": "browser-video-downloader@local",

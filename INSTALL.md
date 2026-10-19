@@ -15,9 +15,17 @@
 ### Verify it works
 
 1. Open any site that uses HLS (many video players do).
-2. Click the extension icon → **Refresh & Scan**.
+2. Click the extension icon → **Scan** (or **Reload** once).
 3. Play the video if needed; streams should appear within a few seconds.
-4. Pick quality / format → **Download**.
+4. Pick quality / format → **Download** (watch progress on the **Queue** tab).
+
+### Quick reinstall / reload (Chrome)
+
+```bash
+./scripts/reinstall-chrome.sh
+```
+
+Opens Chrome with this folder loaded as an unpacked extension (profile: `.chrome-ext-profile/`). On the extensions page, click **Reload** after you change files.
 
 ## Firefox
 
@@ -38,17 +46,44 @@ npx web-ext run --source-dir .
 
 Sign and publish via [Firefox Add-on Developer Hub](https://addons.mozilla.org/developers/), or self-distribute a signed `.xpi`.
 
+## Download options & SOCKS5 proxy
+
+Open the popup → gear icon:
+
+- **Concurrency / retries / format / filename** — how segments are fetched and saved
+- **Smart detection / DOM scan** — catch HLS, MP4/WebM, and player-embedded URLs
+- **SOCKS5 (or SOCKS4/HTTP) proxy** — optional; while enabled it routes browser traffic through your proxy (Chromium). Enter host/port, save, then **Test proxy IP**.
+
+Disable the proxy when you are done so normal browsing is unaffected.
+
 ## Troubleshooting
 
 | Symptom | Fix |
 |---------|-----|
-| No streams appear | Play the video, then **Refresh & Scan** again. Some sites load playlists only after playback starts. |
+| No streams appear | Play the video, then **Scan** or **Reload** again. Some sites load playlists only after playback starts. |
+| Toast says “undefined saved” / instant finish | Reload the extension (`./scripts/reinstall-chrome.sh`). Download now enqueues to the **Queue** tab; success only toasts a real filename after `chrome.downloads` starts. |
+| Where is the download queue? | Popup tabs: **Streams \| Queue \| History**. Download auto-switches to **Queue**. |
 | Download fails / CORS-like errors | Reload the extension after updating files. Ensure the extension still has host access. |
 | Encrypted stream error | That playlist uses `EXT-X-KEY` (AES). Unsupported in this version. |
 | `.ts` won’t play in the browser | Expected — open it in VLC, mpv, or similar. fMP4 streams save as `.mp4`. |
 | Firefox missing after restart | Temporary add-ons don’t persist; reload via `about:debugging` or sign the add-on. |
+| Proxy test fails | Confirm the SOCKS5 server is running and reachable; check host/port/auth. |
+| Whole browser uses proxy | Expected on Chromium while proxy is enabled — turn it off in options. |
 
 ## Updating after code changes
 
 - **Chromium:** open the extensions page → click the reload icon on the card.
+- **Or run:** `bash scripts/reinstall-chrome.sh`
 - **Firefox temporary:** remove and load `manifest.json` again, or restart `web-ext`.
+
+## Where is the download queue?
+
+Open the extension popup → tabs at the top:
+
+| Tab | What it shows |
+|-----|----------------|
+| **Streams** | Detected HLS / video URLs |
+| **Queue** | Active + queued downloads with live % |
+| **History** | Last 50 finished / failed saves |
+
+After you press **Download**, the popup switches to **Queue** automatically. A 40‑minute video will take a while — watch progress there; do not expect an instant “Saved” toast.

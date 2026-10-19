@@ -8,3 +8,5 @@ node_modules/
 *.xpi
 dist/
 web-ext-artifacts/
+.chrome-ext-profile/
+.chrome-ext-profile/

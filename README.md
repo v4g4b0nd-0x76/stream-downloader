@@ -4,11 +4,14 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 
 ## Features
 
-- **Refresh & Scan** — reload the tab and listen for `.m3u8` traffic
+- **Scan / Reload** — scan the page without reload, or reload once to catch fresh traffic
+- **Smart detection** — HLS (`.m3u8` + heuristics), progressive MP4/WebM, DASH (detect-only), DOM/player sources
 - **Quality picker** — choose a variant from master playlists (e.g. 1080p · 5.2 Mbps)
-- **Format option** — Auto / MP4 / MPEG-TS (see how downloads work below)
+- **Full-video HLS** — downloads every VOD segment; live playlists are polled until `#EXT-X-ENDLIST` or a time cap
+- **Download queue + history** — popup tabs **Streams | Queue | History** (serial queue, last 50 jobs persisted)
+- **Download options** — concurrency, retries, format, filename template, live cap, save-as dialog
+- **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
-- **Modern popup UI** — progress, speed, empty/error/success states
 
 ## How downloads work (no ffmpeg)
 
@@ -17,7 +20,7 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 | **fMP4 / CMAF** (`.m4s` + `EXT-X-MAP`) | `.mp4` | Concatenate init + media segments (valid fragmented MP4) |
 | **MPEG-TS** (`.ts`) | `.ts` | Concatenate segments (plays in VLC, mpv, etc.) |
 
-This is the most portable approach: zero native dependencies, works on every OS, and avoids shipping a heavy transmuxer. Encrypted (`EXT-X-KEY`) streams are detected and blocked with a clear error. Live playlists without `#EXT-X-ENDLIST` download the currently available snapshot only.
+This is the most portable approach: zero native dependencies, works on every OS, and avoids shipping a heavy transmuxer. **AES-128** HLS is decrypted in-browser with Web Crypto (same model as ffmpeg). `SAMPLE-AES` / DRM are not supported. Live playlists without `#EXT-X-ENDLIST` download the currently available snapshot only.
 
 ## Install — Chrome / Edge / Brave / Chromium
 
@@ -43,9 +46,17 @@ npx web-ext run --source-dir .
 
 1. Open a page that plays an HLS video.
 2. Click the extension icon.
-3. Press **Refresh & Scan** (or just play the video while **Listening** is on).
-4. Pick **Quality** and **Format**, then **Download**.
-5. Choose where to save when the browser download dialog appears.
+3. Press **Scan** (no reload) or **Reload** once, or just play the video while **Listening** is on.
+4. Pick **Quality** and **Format**, then **Download** — the popup switches to the **Queue** tab with progress.
+5. Choose where to save when the browser download dialog appears. Finished jobs also appear under **History**.
+
+### Reload after code changes (Chrome)
+
+```bash
+./scripts/reinstall-chrome.sh
+```
+
+This opens Chromium with `--load-extension` pointing at this repo (dedicated profile under `.chrome-ext-profile/`). Then click **Reload** on the unpacked extension card.
 
 ## Development
 
@@ -69,9 +80,11 @@ test/                  # Node test suite
 
 | Permission | Why |
 |------------|-----|
-| `webRequest` | Detect `.m3u8` responses |
-| `tabs` | Refresh active tab / scope streams |
-| `storage` | Remember detected streams per session |
+| `webRequest` | Detect media responses |
+| `proxy` | Optional SOCKS5/HTTP proxy |
+| `webRequestAuthProvider` | Proxy username/password |
+| `tabs` / `scripting` | Refresh tab + DOM scan |
+| `storage` | Settings + detected streams |
 | `downloads` | Save the assembled file |
 | `host_permissions: <all_urls>` | Fetch playlists and segments from CDNs |
 

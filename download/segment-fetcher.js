@@ -159,6 +159,8 @@ export async function fetchSegmentsParallel(options) {
           completed,
           total,
           bytes: buf.byteLength,
+          duration: Number(job.meta?.duration) || 0,
+          meta: job.meta || null,
         });
       }
     }

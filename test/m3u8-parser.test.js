@@ -88,10 +88,14 @@ describe('m3u8 parser', () => {
     assert.equal(p.segments.length, 2);
   });
 
-  it('detects encryption', () => {
+  it('detects AES-128 encryption with per-segment keys', () => {
     const p = parsePlaylist(MEDIA_ENCRYPTED, 'https://cdn.example/e.m3u8');
     assert.equal(p.encrypted, true);
     assert.equal(p.encryptionMethod, 'AES-128');
+    assert.equal(p.supportsAes128, true);
+    assert.equal(p.segments[0].key?.method, 'AES-128');
+    assert.equal(p.segments[0].key?.uri, 'https://example.com/key.key');
+    assert.equal(p.segments[0].key?.mediaSequence, 0);
   });
 
   it('flags live playlists without ENDLIST', () => {

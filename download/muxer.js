@@ -40,8 +40,11 @@ export function concatFmp4({ init = null, segments }) {
     bytes += init.byteLength;
   }
 
-  for (const seg of segments) {
-    if (!seg || seg.byteLength === 0) continue;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || seg.byteLength === 0) {
+      throw new Error(`Missing fMP4 segment at index ${i} — refusing incomplete file`);
+    }
     parts.push(seg);
     bytes += seg.byteLength;
   }
@@ -72,8 +75,11 @@ export function concatTs({ segments }) {
   const parts = [];
   let bytes = 0;
 
-  for (const seg of segments) {
-    if (!seg || seg.byteLength === 0) continue;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || seg.byteLength === 0) {
+      throw new Error(`Missing MPEG-TS segment at index ${i} — refusing incomplete file`);
+    }
     parts.push(seg);
     bytes += seg.byteLength;
   }
