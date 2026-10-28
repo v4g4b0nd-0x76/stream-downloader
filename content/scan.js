@@ -9,6 +9,42 @@
 
   /** @type {Set<string>} */
   const seen = new Set();
+  let lastReportedVideoId = '';
+
+  function checkYouTubePage() {
+    if (!location.hostname.includes('youtube.com')) return;
+    let videoId = '';
+    try {
+      const u = new URL(location.href);
+      if (u.pathname === '/watch') {
+        videoId = u.searchParams.get('v') || '';
+      } else if (u.pathname.startsWith('/shorts/')) {
+        videoId = u.pathname.split('/')[2] || '';
+      }
+    } catch {
+      // ignore
+    }
+    if (!videoId) return;
+
+    const title = (
+      document.querySelector('h1.ytd-watch-metadata')?.textContent?.trim() ||
+      document.title?.replace(/ - YouTube$/i, '') ||
+      document.title ||
+      'YouTube Video'
+    ).trim();
+
+    if (videoId !== lastReportedVideoId) {
+      lastReportedVideoId = videoId;
+      api.runtime
+        .sendMessage({
+          type: 'youtubeVideoDetected',
+          videoId,
+          title,
+          pageUrl: location.href,
+        })
+        .catch(() => {});
+    }
+  }
 
   function collect() {
     /** @type {string[]} */
@@ -31,10 +67,10 @@
       const entries = performance.getEntriesByType('resource');
       for (const entry of entries) {
         const name = entry.name || '';
-        if (/\.(m3u8|mpd|mp4|webm|mov|m4s|ts)(?:$|[?#])/i.test(name)) {
+        if (/\.(m3u8|mpd|mp4|webm|mov|m4s|ts|mp3|m4a|aac|opus)(?:$|[?#])/i.test(name)) {
           urls.push(name);
         }
-        if (/\/(playlist|manifest|hls|dash)\b/i.test(name)) {
+        if (/\/(playlist|manifest|hls|dash)\b/i.test(name) || /googlevideo\.com\/videoplayback/i.test(name)) {
           urls.push(name);
         }
       }
@@ -60,8 +96,18 @@
       fresh.push(u);
     }
 
+    checkYouTubePage();
+
     if (fresh.length) {
-      api.runtime.sendMessage({ type: 'domMediaFound', urls: fresh }).catch(() => {});
+      const pageTitle = (
+        document.querySelector('h1.ytd-watch-metadata')?.textContent?.trim() ||
+        document.title?.replace(/ - YouTube$/i, '') ||
+        document.title ||
+        ''
+      ).trim();
+      api.runtime
+        .sendMessage({ type: 'domMediaFound', urls: fresh, pageTitle })
+        .catch(() => {});
     }
   }
 

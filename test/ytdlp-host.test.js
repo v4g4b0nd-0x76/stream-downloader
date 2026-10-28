@@ -1,0 +1,84 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const hostScript = path.resolve(__dirname, '../scripts/ytdlp-host.py');
+
+describe('ytdlp native messaging host', () => {
+  it('responds to check action over stdio length-prefixed protocol', async () => {
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+
+    const payload = Buffer.from(JSON.stringify({ action: 'check' }), 'utf-8');
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const response = await new Promise((resolve, reject) => {
+      let buf = Buffer.alloc(0);
+      const timer = setTimeout(() => reject(new Error('Timeout waiting for native host')), 5000);
+      proc.stdout.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.length >= 4) {
+          const msgLen = buf.readUInt32LE(0);
+          if (buf.length >= 4 + msgLen) {
+            clearTimeout(timer);
+            const jsonBytes = buf.subarray(4, 4 + msgLen);
+            resolve(JSON.parse(jsonBytes.toString('utf-8')));
+            proc.kill();
+          }
+        }
+      });
+      proc.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    assert.equal(response.ok, true);
+    assert.equal(typeof response.available, 'boolean');
+    if (response.available) {
+      assert.ok(response.ytdlp);
+      assert.ok(response.version);
+    }
+  });
+
+  it('correctly matches ffmpeg merge and audio extraction destination lines', async () => {
+    const testPy = String.raw`
+import re
+dest_re = re.compile(r'(?:Destination:\s+|Merging formats into\s+["\']?|Correcting container in\s+["\']?)(.+?)(?:["\']?$|\s*\()')
+
+line1 = '[Merger] Merging formats into "/Users/user/Downloads/Epic Video.mp4"'
+line2 = '[ExtractAudio] Destination: /Users/user/Downloads/Epic Audio.mp3'
+line3 = '[FixupM4a] Correcting container in "/Users/user/Downloads/Song.m4a"'
+line4 = '[download] Destination: /Users/user/Downloads/temp.f137.mp4'
+
+m1 = dest_re.search(line1)
+m2 = dest_re.search(line2)
+m3 = dest_re.search(line3)
+m4 = dest_re.search(line4)
+
+assert m1 and m1.group(1).strip('"\'') == '/Users/user/Downloads/Epic Video.mp4', f"Failed m1: {m1}"
+assert m2 and m2.group(1).strip('"\'') == '/Users/user/Downloads/Epic Audio.mp3', f"Failed m2: {m2}"
+assert m3 and m3.group(1).strip('"\'') == '/Users/user/Downloads/Song.m4a', f"Failed m3: {m3}"
+assert m4 and m4.group(1).strip('"\'') == '/Users/user/Downloads/temp.f137.mp4', f"Failed m4: {m4}"
+print("regex_ok")
+`;
+    const res = await new Promise((resolve, reject) => {
+      const proc = spawn('python3', ['-c', testPy]);
+      let out = '';
+      proc.stdout.on('data', (d) => (out += d.toString()));
+      proc.stderr.on('data', (d) => (out += d.toString()));
+      proc.on('close', (code) => {
+        if (code === 0 && out.includes('regex_ok')) resolve(true);
+        else reject(new Error(`Python test failed: ${out}`));
+      });
+    });
+    assert.equal(res, true);
+  });
+});

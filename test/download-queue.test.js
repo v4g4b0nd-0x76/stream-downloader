@@ -7,6 +7,9 @@ import {
   appendHistory,
   appendTrace,
   clearCompletedJobs,
+  cancelJob,
+  hasRunningJob,
+  countRunningJobs,
   JobStatus,
 } from '../lib/download-queue.js';
 
@@ -78,5 +81,27 @@ describe('download queue helpers', () => {
       active.map((j) => j.id),
       ['a', 'c'],
     );
+  });
+
+  it('supports parallel downloads and concurrency checking', () => {
+    const queue = [
+      createQueueJob({ id: 'j1', status: JobStatus.DOWNLOADING }),
+      createQueueJob({ id: 'j2', status: JobStatus.SAVING }),
+      createQueueJob({ id: 'j3', status: JobStatus.QUEUED }),
+      createQueueJob({ id: 'j4', status: JobStatus.QUEUED }),
+    ];
+
+    assert.equal(countRunningJobs(queue), 2);
+    // Limit of 2 is reached:
+    assert.equal(hasRunningJob(queue, 2), true);
+    // Limit of 3 is not reached:
+    assert.equal(hasRunningJob(queue, 3), false);
+
+    // Cancel job j1 only:
+    const { queue: nextQueue, cancelled } = cancelJob(queue, 'j1');
+    assert.equal(cancelled, true);
+    assert.equal(countRunningJobs(nextQueue), 1);
+    assert.equal(nextQueue.find((j) => j.id === 'j1')?.status, JobStatus.CANCELLED);
+    assert.equal(nextQueue.find((j) => j.id === 'j2')?.status, JobStatus.SAVING);
   });
 });

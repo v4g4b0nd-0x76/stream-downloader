@@ -111,6 +111,17 @@ describe('m3u8 parser', () => {
     );
   });
 
+  it('parses single-variant master playlists and formats resolution label', () => {
+    const single = `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080
+chunklist.m3u8
+`;
+    const p = parsePlaylist(single, 'https://cdn.example/master.m3u8');
+    assert.equal(p.type, 'master');
+    assert.equal(p.variants.length, 1);
+    assert.match(p.variants[0].label, /1080p · 4\.5 Mbps/);
+  });
+
   it('rejects non-playlists via parseM3u8', () => {
     assert.throws(() => parseM3u8('not a playlist'), /valid HLS/);
   });

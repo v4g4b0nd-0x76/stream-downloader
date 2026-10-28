@@ -58,6 +58,10 @@
             <input type="range" id="opt-concurrency" min="1" max="16" value="6" />
           </label>
           <label class="field">
+            <span>Parallel jobs <em id="parallel-val">2</em></span>
+            <input type="range" id="opt-parallel" min="1" max="8" value="2" />
+          </label>
+          <label class="field">
             <span>Retries <em id="retries-val">3</em></span>
             <input type="range" id="opt-retries" min="0" max="8" value="3" />
           </label>
@@ -66,6 +70,7 @@
             <select id="opt-format" class="select">
               <option value="auto">Auto</option>
               <option value="mp4">MP4</option>
+              <option value="mp3">MP3</option>
               <option value="ts">MPEG-TS</option>
             </select>
           </label>
@@ -83,6 +88,15 @@
           <label class="check"><input type="checkbox" id="opt-highest" checked /> Prefer highest quality</label>
           <label class="check"><input type="checkbox" id="opt-smart" checked /> Smart video detection</label>
           <label class="check"><input type="checkbox" id="opt-dom" checked /> Scan page DOM / players</label>
+          <label class="check"><input type="checkbox" id="opt-ytdlp" checked /> Use yt-dlp if installed</label>
+          <label class="check"><input type="checkbox" id="opt-playlist" /> Allow downloading full YouTube playlists / mixes</label>
+        </div>
+        <div class="ytdlp-box">
+          <p class="hint" id="ytdlp-status-hint">yt-dlp: <span id="ytdlp-status">checking…</span></p>
+          <div class="options-actions ytdlp-actions">
+            <button type="button" id="btn-recheck-ytdlp" class="btn btn-ghost btn-compact">Check connection</button>
+            <button type="button" id="btn-copy-install-cmd" class="btn btn-ghost btn-compact" title="Copy terminal command to register native host">Copy install cmd</button>
+          </div>
         </div>
 
         <h2 class="options-title proxy-title">SOCKS5 / proxy</h2>
@@ -161,7 +175,7 @@
           </div>
           <div class="empty" id="queue-empty">
             <h2>Queue empty</h2>
-            <p>Downloads appear here. Multiple jobs run one at a time.</p>
+            <p>Downloads appear here. Parallel jobs run simultaneously.</p>
           </div>
           <ul class="job-list" id="queue-list" hidden></ul>
         </div>
@@ -195,27 +209,28 @@
         <p class="stream-url" title=""></p>
         <div class="stream-meta"></div>
         <div class="stream-controls">
-          <label class="field">
+          <label class="field field-quality">
             <span>Quality</span>
             <select class="select quality"></select>
           </label>
-          <label class="field">
+          <label class="field field-format">
             <span>Format</span>
-            <select class="select format">
-              <option value="auto">Auto</option>
-              <option value="mp4">MP4</option>
-              <option value="ts">MPEG-TS</option>
-            </select>
+            <select class="select format"></select>
           </label>
         </div>
-        <button type="button" class="btn btn-download">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M12 3v12" stroke-linecap="round" />
-            <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
-            <path d="M5 21h14" stroke-linecap="round" />
-          </svg>
-          Download
-        </button>
+        <div class="stream-actions">
+          <button type="button" class="btn btn-download">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 3v12" stroke-linecap="round" />
+              <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M5 21h14" stroke-linecap="round" />
+            </svg>
+            Download
+          </button>
+          <button type="button" class="btn btn-ghost btn-copy-cmd" title="Copy yt-dlp command to clipboard" hidden>
+            Copy cmd
+          </button>
+        </div>
         <p class="stream-error" hidden></p>
       </li>
     </template>

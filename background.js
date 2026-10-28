@@ -6,6 +6,7 @@ import { browser } from './lib/browser.js';
 import { MSG } from './lib/messages.js';
 import { parsePlaylist } from './lib/m3u8-parser.js';
 import { downloadHls, inspectPlaylist } from './download/hls-downloader.js';
+import { resolveAudioContainer } from './download/muxer.js';
 import { saveBlobForDownload } from './lib/save-download.js';
 import {
   loadSettings,
@@ -17,6 +18,10 @@ import {
   classifyMediaRequest,
   looksLikeHlsBody,
   detectionRank,
+  cleanMediaUrl,
+  extractYoutubeVideoId,
+  cleanYoutubeWatchUrl,
+  createYoutubeVariants,
 } from './lib/smart-detect.js';
 import {
   HISTORY_KEY,
@@ -30,6 +35,7 @@ import {
   cancelJob,
   nextQueuedJob,
   hasRunningJob,
+  countRunningJobs,
   serializeQueue,
   isTerminalStatus,
 } from './lib/download-queue.js';
@@ -48,6 +54,8 @@ import {
  *   downloadable?: boolean,
  *   source?: string,
  *   parsed?: object,
+ *   title?: string,
+ *   availableFormats?: string[],
  * }} DetectedStream
  */
 
@@ -55,10 +63,8 @@ const memoryStreams = new Map();
 const watchingTabs = new Set();
 let watchingEnabled = true;
 const detecting = new Set();
-/** @type {AbortController|null} */
-let activeDownloadAbort = null;
-/** @type {string|null} */
-let activeJobId = null;
+/** @type {Map<string, AbortController>} */
+const activeAborts = new Map();
 /** @type {ReturnType<typeof createQueueJob>[]} */
 let downloadQueue = [];
 /** @type {import('./lib/settings.js').Settings|null} */
@@ -119,25 +125,78 @@ async function addStream(tabId, stream) {
   const all = await loadAllStreams();
   const key = String(tabId);
   const list = all[key] ? [...all[key]] : [];
-  const idx = list.findIndex((s) => s.url === stream.url);
+
+  // Consolidate YouTube streams by videoId or by URL
+  const isYt = stream.kind === 'youtube' || !!stream.videoId;
+  const idx = list.findIndex((s) => {
+    if (stream.videoId && s.videoId && s.videoId === stream.videoId) return true;
+    if (isYt && s.kind === 'youtube') {
+      if (stream.videoId && s.videoId && stream.videoId === s.videoId) return true;
+      if (stream.pageUrl && s.pageUrl && stream.pageUrl === s.pageUrl) return true;
+      if (s.url === stream.url) return true;
+      if (stream.url && (stream.url.includes('googlevideo.com') || stream.url.includes('youtube.com'))) return true;
+    }
+    return s.url === stream.url;
+  });
+
   let changed = false;
   if (idx >= 0) {
     const prev = list[idx];
-    const next = { ...prev, ...stream, detectedAt: prev.detectedAt };
+    const title = stream.title || prev.title;
+    const parsed = stream.parsed || prev.parsed;
+    const variants = stream.variants || prev.variants || parsed?.variants || (isYt ? createYoutubeVariants(false) : undefined);
+    const pageUrl = stream.pageUrl || prev.pageUrl;
+    const primaryUrl = (prev.url && prev.url.includes('youtube.com'))
+      ? prev.url
+      : ((stream.url && stream.url.includes('youtube.com')) ? stream.url : (pageUrl || prev.url));
+    const next = {
+      ...prev,
+      ...stream,
+      url: primaryUrl,
+      title,
+      variants,
+      parsed,
+      pageUrl,
+      detectedAt: prev.detectedAt,
+    };
+    if (isYt) {
+      next.kind = 'youtube';
+      next.label = 'YouTube';
+      next.downloadable = true;
+      next.availableFormats = ['mp4', 'mp3'];
+    }
+
     // Skip write/notify if nothing meaningful changed (stops popup flicker)
     const same =
       prev.kind === next.kind &&
       prev.label === next.label &&
+      prev.title === next.title &&
       prev.downloadable === next.downloadable &&
       prev.contentType === next.contentType &&
+      (prev.variants?.length || 0) === (next.variants?.length || 0) &&
       prev.parsed?.type === next.parsed?.type &&
       prev.parsed?.encrypted === next.parsed?.encrypted &&
       (prev.parsed?.variants?.length || 0) === (next.parsed?.variants?.length || 0) &&
       (prev.parsed?.segments?.length || 0) === (next.parsed?.segments?.length || 0);
+
     if (same) return;
     list[idx] = next;
     changed = true;
   } else {
+    if (isYt) {
+      stream.kind = 'youtube';
+      stream.label = 'YouTube';
+      stream.downloadable = true;
+      stream.availableFormats = ['mp4', 'mp3'];
+      if (!stream.variants) {
+        stream.variants = createYoutubeVariants(false);
+      }
+      if (stream.pageUrl && !stream.url.includes('youtube.com')) {
+        stream.url = stream.pageUrl;
+      }
+    } else if (stream.parsed?.variants?.length && !stream.variants) {
+      stream.variants = stream.parsed.variants;
+    }
     list.push(stream);
     changed = true;
   }
@@ -178,8 +237,9 @@ let queueBroadcastTimer = null;
 let pendingQueueJob = null;
 
 function broadcastProgress(progress) {
-  if (activeJobId && progress) {
-    const job = downloadQueue.find((j) => j.id === activeJobId);
+  const targetId = progress?.jobId || activeAborts.keys().next().value;
+  if (targetId && progress) {
+    const job = downloadQueue.find((j) => j.id === targetId);
     if (job && !isTerminalStatus(job.status)) {
       const message = progress.message || job.message || '';
       const speedBps = Number.isFinite(progress.speedBps)
@@ -209,11 +269,11 @@ function broadcastProgress(progress) {
       if (progress.phase && progress.phase !== 'done' && progress.phase !== 'error') {
         patch.status = statusFromPhase(progress.phase);
       }
-      updateJob(activeJobId, patch, { throttle: true });
+      updateJob(targetId, patch, { throttle: true });
     }
   }
   browser.runtime
-    .sendMessage({ type: MSG.DOWNLOAD_PROGRESS, jobId: activeJobId, ...progress })
+    .sendMessage({ type: MSG.DOWNLOAD_PROGRESS, jobId: targetId, ...progress })
     .catch(() => {});
 }
 
@@ -300,10 +360,12 @@ async function recordHistory(job) {
 function enqueueDownloadJob(opts) {
   const job = createQueueJob({
     url: opts.url,
+    pageUrl: opts.pageUrl || '',
     filename: opts.filename || '',
     format: opts.format || 'auto',
     kind: opts.kind || 'hls',
     selectedVariantUrl: opts.selectedVariantUrl,
+    title: opts.title || '',
     status: JobStatus.QUEUED,
     message: 'Queued — waiting to start full download…',
     trace: ['Queued — waiting to start full download…'],
@@ -316,11 +378,166 @@ function enqueueDownloadJob(opts) {
   return job;
 }
 
+let ytdlpCache = null;
+
+async function checkYtDlpAvailable() {
+  if (ytdlpCache && Date.now() - ytdlpCache.timestamp < 30000 && ytdlpCache.data?.available) {
+    return ytdlpCache.data;
+  }
+  const api = globalThis.browser ?? globalThis.chrome;
+  if (!api?.runtime?.sendNativeMessage) {
+    return { ok: false, available: false, error: 'Native messaging not supported', extensionId: api?.runtime?.id };
+  }
+  try {
+    let res;
+    // Support Firefox Promise-based sendNativeMessage
+    if (globalThis.browser?.runtime?.sendNativeMessage) {
+      try {
+        res = await globalThis.browser.runtime.sendNativeMessage('com.stream_save.ytdlp', { action: 'check' });
+      } catch (err) {
+        return {
+          ok: false,
+          available: false,
+          error: err?.message || String(err),
+          extensionId: api.runtime?.id,
+        };
+      }
+    } else {
+      res = await new Promise((resolve) => {
+        try {
+          api.runtime.sendNativeMessage(
+            'com.stream_save.ytdlp',
+            { action: 'check' },
+            (response) => {
+              const err = api.runtime.lastError;
+              if (err || !response) {
+                resolve({
+                  ok: false,
+                  available: false,
+                  error: err?.message || 'Host not connected',
+                  extensionId: api.runtime?.id,
+                });
+              } else {
+                resolve(response);
+              }
+            },
+          );
+        } catch (e) {
+          resolve({ ok: false, available: false, error: String(e), extensionId: api.runtime?.id });
+        }
+      });
+    }
+
+    if (res && res.available) {
+      ytdlpCache = { timestamp: Date.now(), data: res };
+    }
+    return res;
+  } catch (e) {
+    return { ok: false, available: false, error: String(e), extensionId: api.runtime?.id };
+  }
+}
+
+function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
+  return new Promise((resolve, reject) => {
+    const api = globalThis.browser ?? globalThis.chrome;
+    if (!api?.runtime?.connectNative) {
+      reject(new Error('connectNative unavailable in this browser'));
+      return;
+    }
+
+    let port;
+    try {
+      port = api.runtime.connectNative('com.stream_save.ytdlp');
+    } catch (e) {
+      reject(e);
+      return;
+    }
+
+    let finished = false;
+
+    if (signal) {
+      signal.addEventListener('abort', () => {
+        if (finished) return;
+        finished = true;
+        try {
+          port.postMessage({ action: 'cancel', jobId: job.id });
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+        reject(new Error('Download cancelled'));
+      });
+    }
+
+    port.onMessage.addListener((msg) => {
+      if (finished) return;
+      if (msg.type === 'progress') {
+        broadcastProgress({
+          jobId: job.id,
+          percent: msg.percent,
+          message: msg.message,
+          phase: msg.phase || 'downloading',
+        });
+      } else if (msg.type === 'done') {
+        finished = true;
+        try {
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+        resolve({
+          filename: msg.filename || (format === 'mp3' ? 'audio.mp3' : 'video.mp4'),
+          format: format || 'mp4',
+          bytes: 0,
+          savedViaNative: true,
+          path: msg.path,
+        });
+      } else if (msg.type === 'error') {
+        finished = true;
+        try {
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+        reject(new Error(msg.error || 'yt-dlp download failed'));
+      }
+    });
+
+    port.onDisconnect.addListener((p) => {
+      if (finished) return;
+      const portObj = p || port;
+      const err = portObj?.error || api.runtime?.lastError;
+      const errMsg = err?.message || (typeof err === 'string' ? err : 'yt-dlp host disconnected');
+      reject(new Error(errMsg));
+    });
+
+    let proxyUrl = '';
+    if (settings.proxy?.enabled && settings.proxy?.host) {
+      proxyUrl = `${settings.proxy.scheme || 'socks5'}://${settings.proxy.host}:${settings.proxy.port || 1080}`;
+    }
+
+    const allowPlaylist = !!settings.downloadPlaylist;
+    const targetUrl = allowPlaylist
+      ? (job.pageUrl || url)
+      : cleanYoutubeWatchUrl(job.pageUrl || url, false);
+
+    port.postMessage({
+      action: 'download',
+      jobId: job.id,
+      url: targetUrl,
+      format,
+      quality: quality || job.selectedVariantUrl || undefined,
+      proxy: proxyUrl,
+      downloadPlaylist: allowPlaylist,
+    });
+  });
+}
+
 async function runJob(job) {
   const settings = await getSettingsCached();
-  activeDownloadAbort = new AbortController();
-  activeJobId = job.id;
-  const { signal } = activeDownloadAbort;
+  const abortCtrl = new AbortController();
+  activeAborts.set(job.id, abortCtrl);
+  const { signal } = abortCtrl;
 
   updateJob(job.id, {
     status: JobStatus.DOWNLOADING,
@@ -341,58 +558,112 @@ async function runJob(job) {
     const streamKind = job.kind || 'hls';
     let result;
 
-    if (streamKind === 'progressive') {
-      result = await downloadProgressive(job.url, settings, signal);
+    if (streamKind === 'youtube') {
+      const ytdlpInfo = settings.useYtDlp !== false ? await checkYtDlpAvailable() : { available: false };
+      if (ytdlpInfo.available) {
+        result = await downloadViaYtDlp({
+          job,
+          url: job.pageUrl || job.url,
+          format: job.format,
+          quality: job.selectedVariantUrl,
+          settings,
+          signal,
+        });
+      } else {
+        const targetUrl = job.pageUrl || job.url;
+        if (targetUrl.includes('youtube.com/watch') || targetUrl.includes('youtube.com/shorts') || targetUrl.includes('youtu.be/')) {
+          const detail = ytdlpInfo?.error ? ` (${ytdlpInfo.error})` : '';
+          const extId = ytdlpInfo?.extensionId ? ` [Extension ID: ${ytdlpInfo.extensionId}]` : '';
+          throw new Error(`yt-dlp native host is required to download YouTube streams${detail}${extId}. Please ensure the native host is connected in Options.`);
+        }
+        result = await downloadProgressive(job.url, settings, signal, {
+          jobId: job.id,
+          format: job.format,
+          title: job.title,
+        });
+      }
+    } else if (streamKind === 'progressive' || streamKind === 'audio') {
+      result = await downloadProgressive(job.url, settings, signal, {
+        jobId: job.id,
+        format: job.format,
+        title: job.title,
+      });
     } else if (streamKind === 'dash') {
       throw new Error('DASH (.mpd) download is not supported yet — use HLS when available');
     } else {
-          result = await downloadHls({
-            masterUrl: job.url,
-            mediaUrl: job.url,
-            selectedVariantUrl: job.selectedVariantUrl || undefined,
-            format: job.format || settings.defaultFormat || 'auto',
-            filename:
-              job.filename ||
-              applyFilenameTemplate(settings.filenameTemplate, {
-                title: 'video',
-                url: job.url,
-                ext: job.format === 'ts' ? 'ts' : 'mp4',
-              }),
-            signal,
-            concurrency: settings.concurrency,
-            retries: settings.retries,
-            maxLiveSeconds: settings.maxLiveSeconds ?? 3600,
-            onProgress: (p) => broadcastProgress({ ...p, jobId: job.id }),
-          });
+      let ext = 'mp4';
+      if (job.format === 'ts') ext = 'ts';
+      else if (job.format === 'mp3') ext = 'mp3';
+      else if (job.format === 'm4a') ext = 'm4a';
+
+      const fetchWithReferer = (input, init = {}) => {
+        const headers = new Headers(init.headers || {});
+        if (job.pageUrl && !headers.has('Referer')) {
+          headers.set('Referer', job.pageUrl);
         }
+        return fetch(input, { ...init, headers });
+      };
+
+      result = await downloadHls({
+        masterUrl: job.url,
+        mediaUrl: job.url,
+        selectedVariantUrl: job.selectedVariantUrl || undefined,
+        format: job.format || settings.defaultFormat || 'auto',
+        filename:
+          job.filename ||
+          applyFilenameTemplate(settings.filenameTemplate, {
+            title: job.title || 'video',
+            url: job.url,
+            ext,
+          }),
+        signal,
+        concurrency: settings.concurrency,
+        retries: settings.retries,
+        maxLiveSeconds: settings.maxLiveSeconds ?? 3600,
+        fetchImpl: fetchWithReferer,
+        onProgress: (p) => broadcastProgress({ ...p, jobId: job.id }),
+      });
+    }
 
     const filename = typeof result?.filename === 'string' ? result.filename.trim() : '';
     if (!filename) {
       throw new Error('Download finished without a filename');
     }
-    if (!result.blob || result.blob.size === 0) {
+    if (!result.savedViaNative && (!result.blob || result.blob.size === 0)) {
       throw new Error('Download produced an empty file');
     }
     if (
-      streamKind !== 'progressive' &&
+      streamKind === 'hls' &&
       Number.isFinite(result.segmentCount) &&
       result.segmentCount <= 0
     ) {
       throw new Error('No segments downloaded — refusing empty HLS result');
     }
 
-    updateJob(job.id, {
-      status: JobStatus.SAVING,
-      percent: Math.max(job.percent || 0, 99),
-      message: 'Saving…',
-      filename,
-      bytes: result.bytes,
-      format: result.format,
-    });
+    let downloadId = null;
+    if (result.savedViaNative) {
+      downloadId = 1;
+      updateJob(job.id, {
+        status: JobStatus.SAVING,
+        percent: 99,
+        message: 'Saved to Downloads folder',
+        filename,
+        format: result.format,
+      });
+    } else {
+      updateJob(job.id, {
+        status: JobStatus.SAVING,
+        percent: Math.max(job.percent || 0, 99),
+        message: 'Saving…',
+        filename,
+        bytes: result.bytes,
+        format: result.format,
+      });
 
-    const downloadId = await saveBlob(result.blob, filename, settings.saveAs);
-    if (downloadId == null) {
-      throw new Error('Browser downloads API did not start (save dialog cancelled?)');
+      downloadId = await saveBlob(result.blob, filename, settings.saveAs);
+      if (downloadId == null) {
+        throw new Error('Browser downloads API did not start (save dialog cancelled?)');
+      }
     }
 
     const finished = updateJob(job.id, {
@@ -443,13 +714,10 @@ async function runJob(job) {
       finishedAt: Date.now(),
     });
     await recordHistory(finished || { ...job, status, error: aborted ? null : error });
-    broadcastProgress({ phase: aborted ? 'error' : 'error', percent: 0, message: error, jobId: job.id });
+    broadcastProgress({ phase: 'error', percent: 0, message: error, jobId: job.id });
     return { ok: false, error, aborted, jobId: job.id };
   } finally {
-    if (activeJobId === job.id) {
-      activeDownloadAbort = null;
-      activeJobId = null;
-    }
+    activeAborts.delete(job.id);
   }
 }
 
@@ -457,21 +725,34 @@ async function pumpQueue() {
   if (pumpRunning) return;
   pumpRunning = true;
   try {
+    const settings = await getSettingsCached();
+    const limit = settings.maxParallelDownloads || 2;
     while (true) {
-      if (hasRunningJob(downloadQueue)) break;
+      const runningCount = countRunningJobs(downloadQueue);
+      if (runningCount >= limit) break;
       const next = nextQueuedJob(downloadQueue);
       if (!next) break;
-      // Re-check — may have been cancelled between pick and run
       const fresh = downloadQueue.find((j) => j.id === next.id);
       if (!fresh || fresh.status !== JobStatus.QUEUED) continue;
-      await runJob(fresh);
+
+      updateJob(fresh.id, {
+        status: JobStatus.DOWNLOADING,
+        startedAt: Date.now(),
+        percent: 0,
+        message: 'Starting download…',
+        error: null,
+      });
+
+      runJob(fresh)
+        .catch((err) => {
+          console.warn('[queue] job error', err);
+        })
+        .finally(() => {
+          pumpQueue().catch(() => {});
+        });
     }
   } finally {
     pumpRunning = false;
-    // Another enqueue may have raced while we were finishing
-    if (nextQueuedJob(downloadQueue) && !hasRunningJob(downloadQueue)) {
-      pumpQueue().catch(() => {});
-    }
   }
 }
 
@@ -487,8 +768,22 @@ async function saveBlob(blob, filename, saveAs) {
  */
 async function enrichHls(stream) {
   try {
-    const res = await fetch(stream.url, { credentials: 'include' });
-    if (!res.ok) return stream;
+    const headers = {};
+    if (stream.pageUrl) {
+      headers['Referer'] = stream.pageUrl;
+    }
+    let res;
+    try {
+      res = await fetch(stream.url, { headers });
+    } catch {
+      res = await fetch(stream.url, { credentials: 'include', headers });
+    }
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        res = await fetch(stream.url, { credentials: 'include', headers });
+      }
+      if (!res.ok) return stream;
+    }
     const text = await res.text();
     if (!looksLikeHlsBody(text)) {
       // Heuristic false positive — demote unless strong signal
@@ -502,6 +797,9 @@ async function enrichHls(stream) {
     stream.kind = 'hls';
     stream.downloadable = true;
     stream.parsed = parsePlaylist(text, stream.url);
+    if (stream.parsed?.variants?.length) {
+      stream.variants = stream.parsed.variants;
+    }
     stream.label = stream.parsed?.type === 'master' ? 'HLS Master' : 'HLS';
     stream.confidence = Math.max(stream.confidence || 0, 0.95);
   } catch {
@@ -532,24 +830,41 @@ async function considerUrl(tabId, url, meta = {}) {
   detecting.add(key);
 
   try {
+    const videoId = detection.videoId || meta.videoId || undefined;
+    const pageUrl = meta.pageUrl || (videoId ? `https://www.youtube.com/watch?v=${videoId}` : undefined);
+    const isYt = detection.kind === 'youtube' || !!videoId;
+
     /** @type {DetectedStream} */
     let stream = {
-      url,
+      url: (isYt && pageUrl) ? pageUrl : (detection.cleanUrl || url),
       tabId,
       detectedAt: Date.now(),
       contentType: meta.contentType,
-      contentLength: meta.contentLength,
-      kind: detection.kind,
-      label: detection.label,
+      contentLength: detection.contentLength ?? meta.contentLength,
+      kind: isYt ? 'youtube' : detection.kind,
+      label: isYt ? 'YouTube' : detection.label,
       confidence: detection.confidence,
       reason: detection.reason,
       downloadable: detection.downloadable,
       source: meta.source || 'network',
+      title: meta.pageTitle || meta.title || undefined,
+      videoId,
+      variants: detection.variants || (isYt ? createYoutubeVariants(false) : undefined),
+      pageUrl,
+      availableFormats: isYt ? ['mp4', 'mp3'] : (detection.availableFormats || (detection.kind === 'hls' ? ['auto', 'mp4', 'm4a', 'ts'] : ['mp4'])),
     };
 
     if (detection.kind === 'hls' && detection.downloadable) {
       stream = await enrichHls(stream);
       if (stream.kind === 'unknown') return;
+      if (stream.parsed?.segmentFormat === 'fmp4') {
+        stream.availableFormats = ['mp4', 'm4a'];
+      } else if (stream.parsed?.segmentFormat === 'ts') {
+        stream.availableFormats = ['ts', 'm4a'];
+      }
+      if (stream.parsed?.variants?.length && !stream.variants) {
+        stream.variants = stream.parsed.variants;
+      }
     }
 
     // Progressive size gate from settings
@@ -570,10 +885,28 @@ async function considerUrl(tabId, url, meta = {}) {
 async function onNetworkMedia(details) {
   if (!shouldWatchTab(details.tabId) || details.tabId < 0) return;
   const headers = details.responseHeaders;
+  let pageTitle = '';
+  let pageUrl = '';
+  let videoId = '';
+  try {
+    if (browser.tabs?.get) {
+      const tab = await browser.tabs.get(details.tabId);
+      pageTitle = tab?.title?.replace(/ - YouTube$/i, '') || tab?.title || '';
+      pageUrl = tab?.url || '';
+      if (pageUrl) {
+        videoId = extractYoutubeVideoId(pageUrl);
+      }
+    }
+  } catch {
+    // ignore
+  }
   await considerUrl(details.tabId, details.url, {
     contentType: headerValue(headers, 'content-type'),
     contentLength: contentLengthFromHeaders(headers),
     source: 'network',
+    pageTitle,
+    pageUrl,
+    videoId: videoId || undefined,
   });
 }
 
@@ -610,10 +943,20 @@ async function injectDomScan(tabId) {
   }
 }
 
-async function downloadProgressive(url, settings, signal) {
-  broadcastProgress({ phase: 'download', percent: 5, message: 'Fetching video file…' });
-  const res = await fetch(url, { credentials: 'include', signal });
-  if (!res.ok) throw new Error(`HTTP ${res.status} fetching video`);
+async function downloadProgressive(url, settings, signal, opts = {}) {
+  const jobId = opts.jobId;
+  broadcastProgress({ phase: 'download', percent: 5, message: 'Fetching media file…', jobId });
+  const cleanUrl = cleanMediaUrl(url);
+  let res;
+  try {
+    res = await fetch(cleanUrl, { signal });
+  } catch {
+    res = await fetch(cleanUrl, { credentials: 'include', signal });
+  }
+  if (!res.ok && (res.status === 401 || res.status === 403)) {
+    res = await fetch(cleanUrl, { credentials: 'include', signal });
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching media`);
 
   const total = Number(res.headers.get('content-length')) || 0;
   const reader = res.body?.getReader?.();
@@ -649,6 +992,7 @@ async function downloadProgressive(url, settings, signal) {
         message: total
           ? `Downloaded ${(loaded / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`
           : `Downloaded ${(loaded / 1e6).toFixed(1)} MB`,
+        jobId,
       });
     }
   } else {
@@ -657,21 +1001,53 @@ async function downloadProgressive(url, settings, signal) {
     loaded = buf.byteLength;
   }
 
-  const mime = res.headers.get('content-type') || 'video/mp4';
-  const blob = new Blob(chunks, { type: mime });
+  const rawMime = res.headers.get('content-type') || 'video/mp4';
+  const firstChunk = chunks[0] || new Uint8Array(0);
+  let mime = rawMime;
   let ext = 'mp4';
-  if (/webm/i.test(mime) || /\.webm(?:$|[?#])/i.test(url)) ext = 'webm';
-  else if (/ogg/i.test(mime)) ext = 'ogv';
-  else if (/\.mov(?:$|[?#])/i.test(url)) ext = 'mov';
-  else if (/\.mkv(?:$|[?#])/i.test(url)) ext = 'mkv';
+  const warnings = [];
+
+  const isAudioRequest =
+    opts.format === 'mp3' ||
+    opts.format === 'm4a' ||
+    /audio\//i.test(rawMime);
+
+  if (isAudioRequest) {
+    const resolved = resolveAudioContainer(firstChunk, rawMime, opts.format || 'auto');
+    ext = resolved.extension;
+    mime = resolved.mimeType;
+    if (resolved.warning) warnings.push(resolved.warning);
+  } else if (/webm/i.test(rawMime) || /\.webm(?:$|[?#])/i.test(url)) {
+    ext = 'webm';
+  } else if (/ogg/i.test(rawMime)) {
+    ext = 'ogv';
+  } else if (/\.mov(?:$|[?#])/i.test(url)) {
+    ext = 'mov';
+  } else if (/\.mkv(?:$|[?#])/i.test(url)) {
+    ext = 'mkv';
+  }
+
+  const blob = new Blob(chunks, { type: mime });
+
+  let defaultTitle = 'video';
+  if (opts.title) {
+    defaultTitle = opts.title;
+  } else {
+    try {
+      const u = new URL(url);
+      defaultTitle = u.pathname.split('/').pop()?.split('?')[0]?.replace(/\.[^.]+$/, '') || 'video';
+    } catch {
+      defaultTitle = 'video';
+    }
+  }
 
   const filename = applyFilenameTemplate(settings.filenameTemplate, {
-    title: url.split('/').pop()?.split('?')[0]?.replace(/\.[^.]+$/, '') || 'video',
+    title: defaultTitle,
     url,
     ext,
   });
 
-  return { blob, filename, format: ext, bytes: loaded, mimeType: mime, warnings: [] };
+  return { blob, filename, format: ext, bytes: loaded, mimeType: mime, warnings };
 }
 
 /**
@@ -728,12 +1104,14 @@ async function handleMessage(message, sender) {
       if (tabId == null) return { ok: true, streams: [], tabId: null, watching: watchingEnabled };
       const streams = await getStreamsForTab(tabId);
       const settings = await getSettingsCached();
+      const ytdlpInfo = await checkYtDlpAvailable().catch(() => ({ available: false }));
       return {
         ok: true,
         streams,
         tabId,
         watching: watchingEnabled,
         proxyEnabled: !!settings.proxy?.enabled,
+        ytdlpAvailable: !!ytdlpInfo.available,
       };
     }
 
@@ -764,9 +1142,39 @@ async function handleMessage(message, sender) {
       const fromTab = sender?.tab?.id;
       if (fromTab == null) return { ok: true };
       for (const url of urls) {
-        await considerUrl(fromTab, url, { source: 'dom' });
+        await considerUrl(fromTab, url, { source: 'dom', pageTitle: message.pageTitle });
       }
       return { ok: true, count: urls.length };
+    }
+
+    case 'youtubeVideoDetected': {
+      const fromTab = sender?.tab?.id ?? tabId;
+      if (fromTab == null) return { ok: true };
+      const { videoId, title, pageUrl } = message;
+      if (!videoId) return { ok: true };
+      await addStream(fromTab, {
+        url: pageUrl || `https://www.youtube.com/watch?v=${videoId}`,
+        pageUrl: pageUrl || `https://www.youtube.com/watch?v=${videoId}`,
+        tabId: fromTab,
+        detectedAt: Date.now(),
+        kind: 'youtube',
+        label: 'YouTube',
+        confidence: 1.0,
+        reason: 'youtube-page',
+        downloadable: true,
+        source: 'dom',
+        title: title || 'YouTube Video',
+        videoId,
+        availableFormats: ['mp4', 'mp3'],
+        variants: createYoutubeVariants(false),
+      });
+      return { ok: true };
+    }
+
+    case MSG.CHECK_YTDLP: {
+      ytdlpCache = null;
+      const info = await checkYtDlpAvailable();
+      return { ok: true, info };
     }
 
     case MSG.START_WATCHING: {
@@ -789,14 +1197,46 @@ async function handleMessage(message, sender) {
     case MSG.INSPECT_PLAYLIST: {
       if (!message.url) return { ok: false, error: 'url required' };
       try {
-        return { ok: true, info: await inspectPlaylist(message.url) };
+        const fetchWithReferer = (input, init = {}) => {
+          const headers = new Headers(init.headers || {});
+          if (message.pageUrl && !headers.has('Referer')) {
+            headers.set('Referer', message.pageUrl);
+          }
+          return fetch(input, { ...init, headers });
+        };
+        const info = await inspectPlaylist(message.url, fetchWithReferer);
+        const tabId = message.tabId;
+        if (tabId != null && info?.variants?.length) {
+          const all = await loadAllStreams();
+          const list = all[String(tabId)] || [];
+          const s = list.find((item) => item.url === message.url);
+          if (s) {
+            s.variants = info.variants;
+            s.parsed = {
+              type: info.type,
+              variants: info.variants,
+              segmentFormat: info.segmentFormat,
+              encrypted: info.encrypted,
+              encryptionMethod: info.encryptionMethod,
+            };
+            all[String(tabId)] = list;
+            await saveAllStreams(all);
+          }
+        }
+        return { ok: true, info };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
 
     case MSG.GET_QUEUE: {
-      return { ok: true, queue: serializeQueue(downloadQueue), activeJobId };
+      const activeIds = [...activeAborts.keys()];
+      return {
+        ok: true,
+        queue: serializeQueue(downloadQueue),
+        activeJobId: activeIds[0] || null,
+        activeJobIds: activeIds,
+      };
     }
 
     case MSG.CLEAR_COMPLETED_QUEUE: {
@@ -816,46 +1256,52 @@ async function handleMessage(message, sender) {
     }
 
     case MSG.CANCEL_DOWNLOAD: {
-      const id = message.id || message.jobId || activeJobId;
+      const id = message.id || message.jobId;
       if (!id) {
-        if (activeDownloadAbort) {
-          activeDownloadAbort.abort();
-          activeDownloadAbort = null;
+        let anyCancelled = false;
+        for (const [jobId, ctrl] of activeAborts) {
+          ctrl.abort();
+          anyCancelled = true;
         }
-        return { ok: true, cancelled: false };
+        activeAborts.clear();
+        return { ok: true, cancelled: anyCancelled };
       }
 
-      const wasRunning = activeJobId === id;
+      const ctrl = activeAborts.get(id);
       const { queue, cancelled } = cancelJob(downloadQueue, id);
       downloadQueue = queue;
-      if (cancelled && wasRunning && activeDownloadAbort) {
-        activeDownloadAbort.abort();
+      if (ctrl) {
+        ctrl.abort();
+        activeAborts.delete(id);
       }
       broadcastQueue();
 
       // Queued cancels never enter runJob — persist them here.
       // In-progress cancels are recorded when runJob finishes.
-      if (cancelled && !wasRunning) {
+      if (cancelled && !ctrl) {
         const job = downloadQueue.find((j) => j.id === id);
         if (job && isTerminalStatus(job.status)) {
           await recordHistory(job);
         }
       }
 
+      pumpQueue().catch(() => {});
       return { ok: true, cancelled, queue: serializeQueue(downloadQueue) };
     }
 
     case MSG.ENQUEUE_DOWNLOAD:
     case MSG.DOWNLOAD_STREAM: {
-      const { url, selectedVariantUrl, format, filename, kind } = message;
+      const { url, pageUrl, selectedVariantUrl, format, filename, kind, title } = message;
       if (!url) return { ok: false, error: 'url required' };
 
       const job = enqueueDownloadJob({
         url,
+        pageUrl: pageUrl || undefined,
         selectedVariantUrl: selectedVariantUrl || undefined,
         format,
         filename,
         kind: kind || 'hls',
+        title: title || undefined,
       });
 
       // IMPORTANT: this is enqueue-only. Do NOT claim a file was saved here.

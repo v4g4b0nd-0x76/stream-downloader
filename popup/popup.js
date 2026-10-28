@@ -5,6 +5,14 @@ import {
   isActiveStatus,
   JobStatus,
 } from '../lib/download-queue.js';
+import { createYoutubeVariants, cleanYoutubeWatchUrl } from '../lib/smart-detect.js';
+import {
+  createDefaultChoices,
+  resolveInitialFormat,
+  resolveInitialQuality,
+  updateRecentChoices,
+  RECENT_CHOICES_KEY,
+} from '../lib/user-choices.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -33,6 +41,8 @@ const els = {
   optionsPanel: el('options-panel'),
   saveOptions: el('btn-save-options'),
   testProxy: el('btn-test-proxy'),
+  recheckYtDlp: el('btn-recheck-ytdlp'),
+  copyInstallCmd: el('btn-copy-install-cmd'),
   optionsStatus: el('options-status'),
   statusBar: el('status-bar'),
   statusText: el('status-text'),
@@ -43,6 +53,8 @@ const els = {
   footerNote: el('footer-note'),
   concurrency: el('opt-concurrency'),
   concurrencyVal: el('concurrency-val'),
+  parallel: el('opt-parallel'),
+  parallelVal: el('parallel-val'),
   retries: el('opt-retries'),
   retriesVal: el('retries-val'),
   format: el('opt-format'),
@@ -52,6 +64,9 @@ const els = {
   highest: el('opt-highest'),
   smart: el('opt-smart'),
   dom: el('opt-dom'),
+  ytdlp: el('opt-ytdlp'),
+  playlist: el('opt-playlist'),
+  ytdlpStatus: el('ytdlp-status'),
   proxyEnabled: el('opt-proxy-enabled'),
   proxyScheme: el('opt-proxy-scheme'),
   proxyHost: el('opt-proxy-host'),
@@ -82,7 +97,28 @@ let activeTab = 'streams';
 let lastStatusText = '';
 let lastRenderKey = '';
 let toastTimer = null;
-const uiChoices = new Map();
+let userPreferences = createDefaultChoices();
+
+async function loadUserPreferences() {
+  try {
+    const res = await browser?.storage?.local?.get(RECENT_CHOICES_KEY);
+    if (res && res[RECENT_CHOICES_KEY]) {
+      userPreferences = {
+        ...createDefaultChoices(),
+        ...res[RECENT_CHOICES_KEY],
+        byKind: { ...(res[RECENT_CHOICES_KEY].byKind || {}) },
+        byUrl: { ...(res[RECENT_CHOICES_KEY].byUrl || {}) },
+      };
+    }
+  } catch (err) {
+    console.warn('[choices] failed to load choices', err);
+  }
+}
+
+function recordChoice({ url, kind, format, quality }) {
+  userPreferences = updateRecentChoices(userPreferences, { url, kind, format, quality });
+  browser?.storage?.local?.set({ [RECENT_CHOICES_KEY]: userPreferences }).catch(() => {});
+}
 
 function send(type, payload = {}) {
   if (!browser?.runtime?.sendMessage) {
@@ -191,26 +227,118 @@ function switchTab(name) {
   }
 }
 
-function variantOptions(parsed) {
-  if (!parsed) return [{ value: '', label: 'Best available' }];
-  if (parsed.type === 'master' && parsed.variants?.length) {
-    return parsed.variants.map((v) => ({
+function variantOptions(streamOrParsed) {
+  if (!streamOrParsed) return [{ value: '', label: 'Best available' }];
+  const parsed = streamOrParsed.parsed || streamOrParsed;
+  const variants = streamOrParsed.variants || parsed?.variants;
+  if (variants && variants.length > 0) {
+    return variants.map((v) => ({
       value: v.url,
       label:
         v.label ||
         v.name ||
-        v.resolution ||
-        `${Math.round((v.bandwidth || 0) / 1000)} kbps`,
+        (v.resolution ? (v.resolution.includes('x') ? `${v.resolution.split('x')[1]}p` : v.resolution) : '') ||
+        (v.bandwidth ? `${Math.round(v.bandwidth / 1000)} kbps` : '') ||
+        'Variant',
     }));
   }
   return [{ value: '', label: 'Single quality' }];
+}
+
+function buildYtDlpCommand(stream, format = 'mp4', quality = '', allowPlaylist = false) {
+  let targetUrl = stream.pageUrl || stream.url;
+  if (!allowPlaylist) {
+    targetUrl = cleanYoutubeWatchUrl(targetUrl, false);
+  }
+  const playlistFlag = allowPlaylist ? '--yes-playlist' : '--no-playlist';
+  const isAudio = format === 'mp3' || format === 'm4a';
+  if (isAudio) {
+    return `yt-dlp ${playlistFlag} -x --audio-format ${format || 'mp3'} "${targetUrl}"`;
+  }
+  let height = null;
+  if (quality && /^\d+p?$/i.test(quality)) {
+    height = parseInt(quality, 10);
+  }
+  if (height) {
+    return `yt-dlp ${playlistFlag} -f "bestvideo[height<=${height}]+bestaudio/best[height<=${height}]/best" --merge-output-format mp4 "${targetUrl}"`;
+  }
+  return `yt-dlp ${playlistFlag} -f "bestvideo+bestaudio/best" --merge-output-format mp4 "${targetUrl}"`;
+}
+
+async function refreshYtDlpStatus() {
+  if (!els.ytdlpStatus) return;
+  try {
+    const res = await send(MSG.CHECK_YTDLP);
+    const info = res?.info;
+    if (info?.available) {
+      const ver = info.version ? ` (v${info.version})` : '';
+      const ff = info.ffmpeg ? ' · ffmpeg ready' : '';
+      setText(els.ytdlpStatus, `Connected${ver}${ff}`);
+      els.ytdlpStatus.style.color = 'var(--ok)';
+      els.ytdlpStatus.title = `Path: ${info.path || info.ytdlp || ''}`;
+    } else {
+      const extId = browser?.runtime?.id ? ` [ID: ${browser.runtime.id}]` : '';
+      const errReason = info?.error ? `: ${info.error}` : '';
+      setText(els.ytdlpStatus, `Not connected${errReason}${extId}`);
+      els.ytdlpStatus.style.color = 'var(--warn)';
+      els.ytdlpStatus.title = info?.error || 'Run ./scripts/install-host.sh to install native messaging bridge';
+    }
+  } catch (err) {
+    setText(els.ytdlpStatus, `Host error: ${err?.message || err}`);
+    els.ytdlpStatus.style.color = 'var(--danger)';
+  }
+}
+
+function formatDisplayName(fmt) {
+  switch (fmt?.toLowerCase()) {
+    case 'mp4':
+      return 'MP4 (Video)';
+    case 'mp3':
+      return 'MP3 (Audio)';
+    case 'm4a':
+      return 'M4A (AAC Audio)';
+    case 'aac':
+      return 'AAC (Audio)';
+    case 'ts':
+      return 'MPEG-TS';
+    case 'webm':
+      return 'WebM';
+    case 'auto':
+      return 'Auto';
+    default:
+      return (fmt || '').toUpperCase();
+  }
+}
+
+function getAvailableFormats(stream) {
+  if (Array.isArray(stream.availableFormats) && stream.availableFormats.length) {
+    return stream.availableFormats;
+  }
+  if (stream.kind === 'audio') return ['m4a', 'mp3'];
+  if (stream.kind === 'youtube') return ['mp4', 'mp3'];
+  if (stream.kind === 'progressive') {
+    return /\.webm/i.test(stream.url) ? ['webm', 'm4a', 'mp3'] : ['mp4', 'm4a', 'mp3'];
+  }
+  if (stream.kind === 'hls' || stream.parsed) {
+    if (stream.parsed?.segmentFormat === 'fmp4') return ['mp4', 'm4a'];
+    if (stream.parsed?.segmentFormat === 'ts') return ['ts', 'm4a'];
+    return ['mp4', 'ts', 'm4a'];
+  }
+  return [];
 }
 
 function buildBadges(stream) {
   const badges = [];
   const kind = stream.kind || (stream.parsed ? 'hls' : 'unknown');
 
-  if (kind === 'hls') {
+  if (kind === 'youtube') {
+    badges.push({ text: 'YouTube', cls: 'badge-live' });
+    if (stream.label && !stream.label.toLowerCase().includes('youtube')) {
+      badges.push({ text: stream.label, cls: 'badge-media' });
+    }
+  } else if (kind === 'audio') {
+    badges.push({ text: stream.label || 'Audio', cls: 'badge-format' });
+  } else if (kind === 'hls') {
     badges.push({
       text: stream.parsed?.type === 'master' ? 'HLS Master' : stream.label || 'HLS',
       cls: 'badge-master',
@@ -300,11 +428,13 @@ function renderStreams(force = false) {
 
   els.list.querySelectorAll('.stream-card').forEach((card) => {
     const url = $('.stream-url', card)?.title;
+    const kind = card.dataset.kind;
     if (!url) return;
-    uiChoices.set(url, {
-      quality: $('.quality', card)?.value,
-      format: $('.format', card)?.value,
-    });
+    const format = $('.format', card)?.value;
+    const quality = $('.quality', card)?.value;
+    if (format || quality) {
+      recordChoice({ url, kind, format, quality });
+    }
   });
 
   if (!streams.length) {
@@ -320,6 +450,7 @@ function renderStreams(force = false) {
 
   for (const stream of streams) {
     const node = els.template.content.firstElementChild.cloneNode(true);
+    node.dataset.kind = stream.kind || '';
     const badgesEl = $('.badges', node);
     const urlEl = $('.stream-url', node);
     const timeEl = $('.stream-time', node);
@@ -329,7 +460,6 @@ function renderStreams(force = false) {
     const controls = $('.stream-controls', node);
     const downloadBtn = $('.btn-download', node);
     const errorEl = $('.stream-error', node);
-    const saved = uiChoices.get(stream.url) || {};
 
     for (const b of buildBadges(stream)) {
       const span = document.createElement('span');
@@ -339,8 +469,8 @@ function renderStreams(force = false) {
     }
 
     if (urlEl) {
-      urlEl.textContent = truncateUrl(stream.url);
-      urlEl.title = stream.url;
+      urlEl.textContent = stream.title || truncateUrl(stream.url);
+      urlEl.title = stream.title ? `${stream.title} (${stream.url})` : stream.url;
     }
     if (timeEl) {
       timeEl.textContent = formatTime(stream.detectedAt);
@@ -348,8 +478,8 @@ function renderStreams(force = false) {
     }
     setText(metaEl, metaLine(stream));
 
-    const isHls = stream.kind === 'hls' || !!stream.parsed;
-    const isProgressive = stream.kind === 'progressive';
+    const isYt = stream.kind === 'youtube';
+    const isHls = stream.kind === 'hls' || !!stream.parsed || (stream.url && stream.url.includes('.m3u8'));
     const isDash = stream.kind === 'dash';
     const aesOk =
       !stream.parsed?.encrypted ||
@@ -357,18 +487,137 @@ function renderStreams(force = false) {
       stream.parsed.encryptionMethod === 'AES-128';
     const unsupportedCrypto = stream.parsed?.encrypted && !aesOk;
 
-    if (isProgressive || isDash) {
-      if (controls) controls.hidden = true;
-    } else if (qualityEl && formatEl) {
+    const formats = getAvailableFormats(stream);
+    const hasQualityChoice =
+      isYt ||
+      (isHls && (stream.variants?.length || 0) >= 1) ||
+      (isHls && stream.parsed?.type === 'master' && (stream.parsed.variants?.length || 0) >= 1);
+    const hasFormatChoice = formats.length > 1;
+
+    const qualityField = $('.field-quality', node);
+    const formatField = $('.field-format', node);
+    const copyCmdBtn = $('.btn-copy-cmd', node);
+
+    let activeFormat = resolveInitialFormat({
+      stream,
+      formats,
+      recentChoices: userPreferences,
+      settings,
+    });
+
+    function populateQualities(selectedFmt) {
+      if (!qualityEl) return;
       qualityEl.innerHTML = '';
-      for (const opt of variantOptions(stream.parsed)) {
+      const opts = isYt
+        ? createYoutubeVariants(selectedFmt === 'mp3')
+        : variantOptions(stream);
+      for (const opt of opts) {
         const o = document.createElement('option');
         o.value = opt.value;
         o.textContent = opt.label;
         qualityEl.appendChild(o);
       }
-      if (saved.quality) qualityEl.value = saved.quality;
-      formatEl.value = saved.format || settings?.defaultFormat || 'auto';
+      const chosenQuality = resolveInitialQuality({
+        stream,
+        format: selectedFmt,
+        availableQualities: opts,
+        recentChoices: userPreferences,
+        settings,
+      });
+      if (chosenQuality) {
+        qualityEl.value = chosenQuality;
+      }
+    }
+
+    if (hasQualityChoice && qualityEl) {
+      populateQualities(activeFormat);
+      qualityEl.addEventListener('change', () => {
+        recordChoice({
+          url: stream.url,
+          kind: stream.kind,
+          format: formatEl?.value || activeFormat,
+          quality: qualityEl.value,
+        });
+      });
+      if (qualityField) qualityField.hidden = false;
+    } else {
+      if (qualityField) qualityField.hidden = true;
+    }
+
+    // Dynamic inspection fallback if variants are not yet loaded for HLS
+    if (isHls && !stream.variants?.length && !stream.parsed?.variants?.length) {
+      send(MSG.INSPECT_PLAYLIST, { url: stream.url, pageUrl: stream.pageUrl, tabId: stream.tabId })
+        .then((res) => {
+          if (res?.ok && res.info?.variants?.length) {
+            stream.variants = res.info.variants;
+            stream.parsed = {
+              type: res.info.type,
+              variants: res.info.variants,
+              segmentFormat: res.info.segmentFormat,
+              encrypted: res.info.encrypted,
+              encryptionMethod: res.info.encryptionMethod,
+            };
+            populateQualities(formatEl?.value || activeFormat);
+            if (qualityField) qualityField.hidden = false;
+            if (controls) controls.hidden = false;
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (hasFormatChoice && formatEl) {
+      formatEl.innerHTML = '';
+      for (const f of formats) {
+        const o = document.createElement('option');
+        o.value = f;
+        o.textContent = formatDisplayName(f);
+        formatEl.appendChild(o);
+      }
+      formatEl.value = activeFormat;
+      if (formatField) formatField.hidden = false;
+
+      formatEl.addEventListener('change', () => {
+        activeFormat = formatEl.value;
+        if (isYt && hasQualityChoice) {
+          populateQualities(activeFormat);
+        }
+        recordChoice({
+          url: stream.url,
+          kind: stream.kind,
+          format: activeFormat,
+          quality: qualityEl?.value,
+        });
+      });
+    } else {
+      if (formatField) formatField.hidden = true;
+      if (formatEl) formatEl.value = activeFormat;
+    }
+
+    if (controls) {
+      controls.hidden = isDash || (!hasQualityChoice && !hasFormatChoice);
+    }
+
+    if (copyCmdBtn) {
+      if (isYt || stream.url.startsWith('http')) {
+        copyCmdBtn.hidden = false;
+        copyCmdBtn.addEventListener('click', async () => {
+          const cmd = buildYtDlpCommand(
+            stream,
+            formatEl?.value || activeFormat,
+            qualityEl?.value,
+            !!settings?.downloadPlaylist,
+          );
+          try {
+            await navigator.clipboard.writeText(cmd);
+            showToast('Copied yt-dlp command to clipboard');
+          } catch {
+            const ok = window.prompt('Copy yt-dlp command:', cmd);
+            if (ok !== null) showToast('Command ready');
+          }
+        });
+      } else {
+        copyCmdBtn.hidden = true;
+      }
     }
 
     if (downloadBtn) {
@@ -387,9 +636,17 @@ function renderStreams(force = false) {
       }
 
       downloadBtn.addEventListener('click', () => {
+        const fmt = formatEl?.value || activeFormat;
+        const q = (isHls || isYt) ? qualityEl?.value || undefined : undefined;
+        recordChoice({
+          url: stream.url,
+          kind: stream.kind,
+          format: fmt,
+          quality: qualityEl?.value,
+        });
         enqueueDownload(stream, {
-          selectedVariantUrl: isHls ? qualityEl?.value || undefined : undefined,
-          format: isHls ? formatEl?.value || 'auto' : 'auto',
+          selectedVariantUrl: q,
+          format: fmt,
           errorEl,
           downloadBtn,
         });
@@ -488,6 +745,9 @@ function renderJobCard(job, { showCancel = false } = {}) {
 
   const traceEl = $('.job-trace', li);
   const lines = Array.isArray(job.trace) ? [...job.trace] : [];
+  if (job.status === JobStatus.DONE && job.filename && (!lines.length || !lines[lines.length - 1].startsWith('Saved'))) {
+    lines.push(`Saved ${job.filename}`);
+  }
   if (traceEl) {
     if (!lines.length && job.message) {
       lines.push(job.message);
@@ -605,9 +865,11 @@ async function enqueueDownload(stream, { selectedVariantUrl, format, errorEl, do
   try {
     const result = await send(MSG.ENQUEUE_DOWNLOAD, {
       url: stream.url,
+      pageUrl: stream.pageUrl || stream.url,
       selectedVariantUrl,
       format,
       kind: stream.kind || (stream.parsed ? 'hls' : 'hls'),
+      title: stream.title || undefined,
     });
 
     const interpreted = interpretDownloadResponse(result);
@@ -649,6 +911,8 @@ function fillOptionsForm(s) {
   settings = s;
   if (els.concurrency) els.concurrency.value = String(s.concurrency);
   setText(els.concurrencyVal, String(s.concurrency));
+  if (els.parallel) els.parallel.value = String(s.maxParallelDownloads ?? 2);
+  setText(els.parallelVal, String(s.maxParallelDownloads ?? 2));
   if (els.retries) els.retries.value = String(s.retries);
   setText(els.retriesVal, String(s.retries));
   if (els.format) els.format.value = s.defaultFormat;
@@ -656,6 +920,8 @@ function fillOptionsForm(s) {
   if (els.filename) els.filename.value = s.filenameTemplate;
   if (els.saveAs) els.saveAs.checked = !!s.saveAs;
   if (els.highest) els.highest.checked = !!s.preferHighestQuality;
+  if (els.ytdlp) els.ytdlp.checked = s.useYtDlp !== false;
+  if (els.playlist) els.playlist.checked = !!s.downloadPlaylist;
   if (els.smart) els.smart.checked = !!s.smartDetection;
   if (els.dom) els.dom.checked = !!s.scanDom;
   if (els.proxyEnabled) els.proxyEnabled.checked = !!s.proxy?.enabled;
@@ -672,12 +938,15 @@ function fillOptionsForm(s) {
 function readOptionsForm() {
   return {
     concurrency: Number(els.concurrency?.value || 6),
+    maxParallelDownloads: Number(els.parallel?.value || 2),
     retries: Number(els.retries?.value || 3),
     defaultFormat: els.format?.value || 'auto',
     maxLiveSeconds: Number(els.maxLive?.value || 3600),
     filenameTemplate: (els.filename?.value || '').trim() || '{title}',
     saveAs: !!els.saveAs?.checked,
     preferHighestQuality: !!els.highest?.checked,
+    useYtDlp: !!els.ytdlp?.checked,
+    downloadPlaylist: !!els.playlist?.checked,
     smartDetection: !!els.smart?.checked,
     scanDom: !!els.dom?.checked,
     proxy: {
@@ -828,6 +1097,9 @@ function toggleOptions() {
   els.optionsPanel.hidden = !open;
   els.optionsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   document.body.classList.toggle('options-open', open);
+  if (open) {
+    refreshYtDlpStatus().catch(() => {});
+  }
 }
 
 async function saveOptions() {
@@ -879,7 +1151,24 @@ on(els.clear, 'click', () => clearList().catch((e) => showToast(String(e), true)
 on(els.optionsBtn, 'click', toggleOptions);
 on(els.saveOptions, 'click', () => saveOptions());
 on(els.testProxy, 'click', () => testProxy());
+on(els.recheckYtDlp, 'click', async () => {
+  setText(els.ytdlpStatus, 'Checking…');
+  els.ytdlpStatus.style.color = 'var(--ink-dim)';
+  await refreshYtDlpStatus();
+  showToast('Checked yt-dlp native host');
+});
+on(els.copyInstallCmd, 'click', async () => {
+  const extId = browser?.runtime?.id || '';
+  const cmd = `./scripts/install-host.sh ${extId}`.trim();
+  try {
+    await navigator.clipboard.writeText(cmd);
+    showToast(`Copied: ${cmd}`);
+  } catch {
+    showToast(`Run in terminal: ${cmd}`);
+  }
+});
 on(els.concurrency, 'input', () => setText(els.concurrencyVal, els.concurrency?.value));
+on(els.parallel, 'input', () => setText(els.parallelVal, els.parallel?.value));
 on(els.retries, 'input', () => setText(els.retriesVal, els.retries?.value));
 
 on(els.clearCompleted, 'click', async () => {
@@ -947,6 +1236,9 @@ async function init() {
     // defaults in form HTML
   }
 
+  await loadUserPreferences().catch(() => {});
+
+  refreshYtDlpStatus().catch(() => {});
   await send(MSG.START_WATCHING).catch(() => {});
   await send(MSG.SCAN_DOM).catch(() => {});
   await refreshStreams();

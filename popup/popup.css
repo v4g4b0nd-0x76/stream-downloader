@@ -318,6 +318,25 @@ input[type="range"] {
   background: var(--ink-mute);
 }
 
+.stream-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.stream-actions .btn-download {
+  margin-top: 0;
+  flex: 1;
+}
+
+.stream-actions .btn-copy-cmd {
+  min-width: unset;
+  padding: 8px 10px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
 .btn-download {
   width: 100%;
   margin-top: 10px;
