@@ -194,4 +194,201 @@ exit 0
     assert.deepEqual(done.filenames, ['First Song [01].mp4', 'Second Song [02].mp4']);
     assert.equal(done.filename, 'Second Song [02].mp4');
   });
+
+  it('downloads a Spotify playlist with spotDL and reports per-track progress', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-spotdl-'));
+    const argsFile = path.join(tmp, 'args.txt');
+    const fakeSpotDl = path.join(tmp, 'spotdl');
+    fs.writeFileSync(
+      fakeSpotDl,
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$SPOTDL_ARGS_FILE"
+echo "Processing query: https://open.spotify.com/playlist/test"
+echo "First Song: Searching for song"
+echo "First Song: Downloading"
+echo "First Song: Done"
+echo "1/2 complete"
+echo "Second Song: Searching for song"
+echo "Second Song: Downloading"
+echo "Second Song: Done"
+echo "2/2 complete"
+echo 'Downloaded "Second Song": https://youtube.test/xyz'
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: {
+        ...process.env,
+        SPOTDL_BIN: fakeSpotDl,
+        SPOTDL_ARGS_FILE: argsFile,
+      },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'spotify_download',
+        jobId: 'spotify-job',
+        url: 'https://open.spotify.com/playlist/37i9dQZF1E8UXBoz02kGID',
+        format: 'mp3',
+        bitrate: '128k',
+        userAuth: true,
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const done = await reader.waitFor((m) => m.type === 'done');
+    proc.kill();
+
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    assert.ok(args.includes('download'));
+    assert.ok(args.includes('--user-auth'));
+    assert.ok(args.includes('https://open.spotify.com/playlist/37i9dQZF1E8UXBoz02kGID'));
+    assert.equal(args[args.indexOf('--format') + 1], 'mp3');
+    assert.equal(args[args.indexOf('--bitrate') + 1], '128k');
+    assert.ok(args.includes('--simple-tui'));
+    assert.equal(
+      args[args.indexOf('--output') + 1],
+      '{title} [{list-position}].{output-ext}',
+    );
+    assert.equal(done.count, 2);
+    assert.equal(done.filename, '2 tracks');
+
+    const progress = reader.messages.filter((m) => m.type === 'progress');
+    assert.ok(
+      progress.some(
+        (m) =>
+          m.message === '1/2 tracks complete' && m.itemIndex === 1 && m.itemCount === 2,
+      ),
+    );
+    assert.ok(
+      progress.some(
+        (m) =>
+          m.message === 'Second Song · Downloading' &&
+          m.itemIndex === 2 &&
+          m.itemCount === 2,
+      ),
+    );
+  });
+
+  it('maps spotDL YouTube SSL failures to an actionable proxy error', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-spotdl-ssl-'));
+    const fakeSpotDl = path.join(tmp, 'spotdl');
+    fs.writeFileSync(
+      fakeSpotDl,
+      `#!/bin/sh
+echo "Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol')))"
+exit 1
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: {
+        ...process.env,
+        SPOTDL_BIN: fakeSpotDl,
+      },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'spotify_download',
+        jobId: 'spotify-ssl-job',
+        url: 'https://open.spotify.com/playlist/37i9dQZF1DX6RSJAsEDz7H',
+        format: 'mp3',
+        bitrate: '128k',
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const error = await reader.waitFor((m) => m.type === 'error');
+    proc.kill();
+
+    assert.match(error.error, /Cannot reach YouTube/i);
+    assert.match(error.error, /proxy/i);
+    assert.match(error.error, /pysocks/i);
+  });
+
+  it('blocks 256k without a YouTube Music cookies file', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-spotdl-256-'));
+    const fakeSpotDl = path.join(tmp, 'spotdl');
+    fs.writeFileSync(fakeSpotDl, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, SPOTDL_BIN: fakeSpotDl },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'spotify_download',
+        jobId: 'spotify-256-job',
+        url: 'https://open.spotify.com/playlist/37i9dQZF1DX6RSJAsEDz7H',
+        format: 'mp3',
+        bitrate: '256k',
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const error = await reader.waitFor((m) => m.type === 'error');
+    proc.kill();
+
+    assert.match(error.error, /256 kbps/i);
+    assert.match(error.error, /cookies/i);
+    assert.match(error.error, /128 kbps/i);
+  });
+
+  it('maps private Spotify playlist 401 errors to an auth hint', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-spotdl-401-'));
+    const fakeSpotDl = path.join(tmp, 'spotdl');
+    fs.writeFileSync(
+      fakeSpotDl,
+      `#!/bin/sh
+echo "Failed to fetch playlist (401): https://spclient.wg.spotify.com/playlist/v2/user/mohammad.qz/rootlist?decorate=revision"
+exit 1
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, SPOTDL_BIN: fakeSpotDl },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'spotify_download',
+        jobId: 'spotify-401-job',
+        url: 'https://open.spotify.com/playlist/37i9dQZF1DX6RSJAsEDz7H',
+        format: 'mp3',
+        bitrate: '128k',
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const error = await reader.waitFor((m) => m.type === 'error');
+    proc.kill();
+
+    assert.match(error.error, /401/);
+    assert.match(error.error, /private|public playlist|user auth/i);
+  });
 });

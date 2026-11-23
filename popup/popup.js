@@ -7,6 +7,11 @@ import {
 } from '../lib/download-queue.js';
 import { createYoutubeVariants, cleanYoutubeWatchUrl } from '../lib/smart-detect.js';
 import {
+  spotifyLabel,
+  createSpotifyBitrates,
+  spotifyOutputTemplate,
+} from '../lib/spotify.js';
+import {
   createDefaultChoices,
   resolveInitialFormat,
   resolveInitialQuality,
@@ -69,6 +74,8 @@ const els = {
   dom: el('opt-dom'),
   ytdlp: el('opt-ytdlp'),
   playlist: el('opt-playlist'),
+  spotifyCookies: el('opt-spotify-cookies'),
+  spotifyUserAuth: el('opt-spotify-user-auth'),
   ytdlpStatus: el('ytdlp-status'),
   ytdlpDot: el('ytdlp-dot'),
   proxyEnabled: el('opt-proxy-enabled'),
@@ -97,6 +104,7 @@ let historyJobs = [];
 /** @type {any} */
 let settings = null;
 let watching = true;
+let spotdlAvailable = true;
 let activeTab = 'streams';
 let lastStatusText = '';
 let lastRenderKey = '';
@@ -158,6 +166,12 @@ function truncateUrl(url, max = 72) {
   if (!url) return '';
   if (url.length <= max) return url;
   return `${url.slice(0, 34)}…${url.slice(-28)}`;
+}
+
+function truncateText(text, max = 120) {
+  const value = String(text || '').trim();
+  if (value.length <= max) return value;
+  return `${value.slice(0, max - 1)}…`;
 }
 
 function formatTime(ts) {
@@ -261,6 +275,12 @@ function hasYoutubePlaylistParam(url) {
 }
 
 function buildYtDlpCommand(stream, format = 'mp4', quality = '', allowPlaylist = false) {
+  if (stream.kind === 'spotify') {
+    const fmt = format || 'mp3';
+    const bitrate = fmt === 'flac' ? 'auto' : quality || '128k';
+    const output = spotifyOutputTemplate(stream.spotifyType);
+    return `spotdl download "${stream.url}" --format ${fmt} --bitrate ${bitrate} --output "${output}"`;
+  }
   const isPlaylist = stream.kind === 'youtube-playlist' || !!stream.playlistId;
   const usePlaylist = allowPlaylist || isPlaylist;
   let targetUrl = stream.playlistUrl || stream.pageUrl || stream.url;
@@ -291,20 +311,38 @@ async function refreshYtDlpStatus() {
   try {
     const res = await send(MSG.CHECK_YTDLP);
     const info = res?.info;
-    if (info?.available) {
-      const ver = info.version ? ` (v${info.version})` : '';
-      const ff = info.ffmpeg ? ' · ffmpeg ready' : '';
-      setText(els.ytdlpStatus, `Connected${ver}${ff}`);
-      els.ytdlpStatus.style.color = 'var(--ok)';
-      if (els.ytdlpDot) els.ytdlpDot.style.background = 'var(--ok)';
-      els.ytdlpStatus.title = `Path: ${info.path || info.ytdlp || ''}`;
+    const hasYtDlp = !!info?.available || !!info?.ytdlp;
+    const hasSpotDl = !!info?.spotdl;
+
+    if (hasYtDlp || hasSpotDl) {
+      const bits = [];
+      if (hasYtDlp) bits.push(`yt-dlp${info.version ? ` v${info.version}` : ''}`);
+      if (hasSpotDl) bits.push(`spotDL${info.spotdlVersion ? ` v${info.spotdlVersion}` : ''}`);
+      if (info.ffmpeg) bits.push('ffmpeg');
+      const missing = [];
+      if (!hasYtDlp) missing.push('yt-dlp');
+      if (!hasSpotDl) missing.push('spotDL');
+      if (missing.length) bits.push(`missing ${missing.join(' + ')}`);
+      setText(els.ytdlpStatus, bits.join(' · '));
+      const level = missing.length ? 'var(--warn)' : 'var(--ok)';
+      els.ytdlpStatus.style.color = level;
+      if (els.ytdlpDot) els.ytdlpDot.style.background = level;
+      els.ytdlpStatus.title = [
+        info.path || info.ytdlp ? `yt-dlp: ${info.path || info.ytdlp}` : '',
+        info.spotdlPath ? `spotDL: ${info.spotdlPath}` : '',
+        missing.length ? 'Install missing tools, then click Check connection' : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
     } else {
       const extId = browser?.runtime?.id ? ` [ID: ${browser.runtime.id}]` : '';
       const errReason = info?.error ? `: ${info.error}` : '';
       setText(els.ytdlpStatus, `Not connected${errReason}${extId}`);
-      els.ytdlpStatus.style.color = 'var(--warn)';
+      els.ytdlpStatus.style.color = 'var(--danger)';
       if (els.ytdlpDot) els.ytdlpDot.style.background = 'var(--danger)';
-      els.ytdlpStatus.title = info?.error || 'Run ./scripts/install-host.sh to install native messaging bridge';
+      els.ytdlpStatus.title =
+        info?.error ||
+        'Run ./scripts/install-host.sh to install the native bridge, and pipx install spotdl for Spotify';
     }
   } catch (err) {
     setText(els.ytdlpStatus, `Host error: ${err?.message || err}`);
@@ -321,6 +359,10 @@ function formatDisplayName(fmt) {
       return 'MP3 (Audio)';
     case 'm4a':
       return 'M4A (AAC Audio)';
+    case 'opus':
+      return 'Opus (Audio)';
+    case 'flac':
+      return 'FLAC (Lossless)';
     case 'aac':
       return 'AAC (Audio)';
     case 'ts':
@@ -338,6 +380,7 @@ function getAvailableFormats(stream) {
   if (Array.isArray(stream.availableFormats) && stream.availableFormats.length) {
     return stream.availableFormats;
   }
+  if (stream.kind === 'spotify') return ['mp3', 'm4a', 'opus', 'flac'];
   if (stream.kind === 'audio') return ['m4a', 'mp3'];
   if (stream.kind === 'youtube' || stream.kind === 'youtube-playlist') return ['mp4', 'mp3'];
   if (stream.kind === 'progressive') {
@@ -355,7 +398,15 @@ function buildBadges(stream) {
   const badges = [];
   const kind = stream.kind || (stream.parsed ? 'hls' : 'unknown');
 
-  if (kind === 'youtube-playlist') {
+  if (kind === 'spotify') {
+    badges.push({
+      text: `Spotify ${spotifyLabel(stream.spotifyType)}`,
+      cls: 'badge-master',
+    });
+    if (stream.nowPlaying) {
+      badges.push({ text: 'Now playing', cls: 'badge-live' });
+    }
+  } else if (kind === 'youtube-playlist') {
     badges.push({ text: 'YouTube Playlist', cls: 'badge-master' });
     if (stream.itemCount) {
       badges.push({ text: `${stream.itemCount} videos`, cls: 'badge-format' });
@@ -408,6 +459,15 @@ function buildBadges(stream) {
 
 function metaLine(stream) {
   const parsed = stream.parsed;
+  if (stream.kind === 'spotify') {
+    return [
+      truncateText(stream.description, 120) ||
+        `Spotify ${spotifyLabel(stream.spotifyType)}`,
+      'cover + tags via spotDL',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
   if (stream.kind === 'youtube-playlist') {
     const count = stream.itemCount ? `${stream.itemCount} videos` : 'All playlist videos';
     return `${count} · saves as “Title [NN].mp4 / .mp3” · yt-dlp`;
@@ -446,6 +506,11 @@ function streamsFingerprint(streams) {
         s.parsed?.segments?.length || 0,
         s.playlistId || '',
         s.itemCount || 0,
+        s.spotifyType || '',
+        s.spotifyId || '',
+        s.coverUrl || '',
+        s.description || '',
+        s.nowPlaying ? 1 : 0,
         s.downloadable,
       ].join(':'),
     )
@@ -519,6 +584,7 @@ function renderStreams(force = false) {
     setText(metaEl, metaLine(stream));
 
     const isPlaylist = stream.kind === 'youtube-playlist';
+    const isSpotify = stream.kind === 'spotify';
     const isYt = stream.kind === 'youtube' || isPlaylist;
     const isHls = stream.kind === 'hls' || !!stream.parsed || (stream.url && stream.url.includes('.m3u8'));
     const isDash = stream.kind === 'dash';
@@ -530,6 +596,7 @@ function renderStreams(force = false) {
 
     const formats = getAvailableFormats(stream);
     const hasQualityChoice =
+      isSpotify ||
       isYt ||
       (isHls && (stream.variants?.length || 0) >= 1) ||
       (isHls && stream.parsed?.type === 'master' && (stream.parsed.variants?.length || 0) >= 1);
@@ -540,6 +607,25 @@ function renderStreams(force = false) {
     const copyCmdBtn = $('.btn-copy-cmd', node);
     const downloadLabel = $('.btn-label', node);
     if (downloadLabel && isPlaylist) downloadLabel.textContent = 'Download playlist';
+    if (downloadLabel && isSpotify) {
+      downloadLabel.textContent = `Download ${spotifyLabel(stream.spotifyType).toLowerCase()}`;
+    }
+
+    const qualityLabelEl = $('.field-quality .field-label', node);
+    if (qualityLabelEl && isSpotify) qualityLabelEl.textContent = 'Bitrate';
+
+    const coverEl = $('.stream-cover', node);
+    const coverImg = $('.stream-cover img', node);
+    if (coverEl && coverImg) {
+      if (isSpotify && stream.coverUrl) {
+        coverEl.hidden = false;
+        coverImg.src = stream.coverUrl;
+        coverImg.alt = stream.title ? `${stream.title} cover` : 'Spotify cover';
+      } else {
+        coverEl.hidden = true;
+        coverImg.removeAttribute('src');
+      }
+    }
 
     let activeFormat = resolveInitialFormat({
       stream,
@@ -551,9 +637,11 @@ function renderStreams(force = false) {
     function populateQualities(selectedFmt) {
       if (!qualityEl) return;
       qualityEl.innerHTML = '';
-      const opts = isYt
-        ? createYoutubeVariants(selectedFmt === 'mp3')
-        : variantOptions(stream);
+      const opts = isSpotify
+        ? createSpotifyBitrates(selectedFmt, !!settings?.spotifyCookieFile)
+        : isYt
+          ? createYoutubeVariants(selectedFmt === 'mp3')
+          : variantOptions(stream);
       for (const opt of opts) {
         const o = document.createElement('option');
         o.value = opt.value;
@@ -621,7 +709,7 @@ function renderStreams(force = false) {
 
       formatEl.addEventListener('change', () => {
         activeFormat = formatEl.value;
-        if (isYt && hasQualityChoice) {
+        if ((isYt || isSpotify) && hasQualityChoice) {
           populateQualities(activeFormat);
         }
         recordChoice({
@@ -678,9 +766,19 @@ function renderStreams(force = false) {
         }
       }
 
+      if (isSpotify && !spotdlAvailable) {
+        downloadBtn.disabled = true;
+        if (downloadLabel) downloadLabel.textContent = 'spotDL not connected';
+        if (errorEl) {
+          errorEl.hidden = false;
+          errorEl.textContent =
+            'Install spotDL with "pipx install spotdl", then reconnect the native bridge in Settings.';
+        }
+      }
+
       downloadBtn.addEventListener('click', () => {
         const fmt = formatEl?.value || activeFormat;
-        const q = (isHls || isYt) ? qualityEl?.value || undefined : undefined;
+        const q = (isHls || isYt || isSpotify) ? qualityEl?.value || undefined : undefined;
         recordChoice({
           url: stream.url,
           kind: stream.kind,
@@ -734,10 +832,13 @@ function renderJobCard(job, { showCancel = false } = {}) {
     (job.mediaSeconds > 0
       ? formatJobMediaTime(job.mediaSeconds, job.mediaDuration)
       : '');
+  const trackLabel = job.itemCount
+    ? `Track ${job.itemIndex || 0}/${job.itemCount}`
+    : '';
   const metaBits = [
+    trackLabel,
     job.format ? formatDisplayName(job.format) : null,
     formatSize(job.bytes),
-    speed,
     job.error,
   ]
     .filter(Boolean)
@@ -915,21 +1016,30 @@ async function enqueueDownload(stream, { selectedVariantUrl, format, errorEl, do
       kind: stream.kind || (stream.parsed ? 'hls' : 'hls'),
       title: stream.title || undefined,
       playlistId: stream.playlistId || undefined,
+      spotifyType: stream.spotifyType || undefined,
+      spotifyId: stream.spotifyId || undefined,
+      coverUrl: stream.coverUrl || undefined,
+      description: stream.description || undefined,
     });
 
     const interpreted = interpretDownloadResponse(result);
 
     if (interpreted.kind === 'queued') {
       const isPlaylist = stream.kind === 'youtube-playlist';
+      const isSpotify = stream.kind === 'spotify';
       showToast(
-        isPlaylist
-          ? 'Playlist queued — downloading all items…'
-          : 'Added to Queue — downloading full video…',
+        isSpotify
+          ? `Spotify ${spotifyLabel(stream.spotifyType).toLowerCase()} queued — matching audio…`
+          : isPlaylist
+            ? 'Playlist queued — downloading all items…'
+            : 'Added to Queue — downloading full video…',
       );
       setStatus(
-        isPlaylist
-          ? 'Playlist queued — open the Queue tab for item progress'
-          : 'Download queued — open the Queue tab for progress',
+        isSpotify
+          ? 'Spotify queued — spotDL is resolving cover, tags and audio'
+          : isPlaylist
+            ? 'Playlist queued — open the Queue tab for item progress'
+            : 'Download queued — open the Queue tab for progress',
         'is-scanning',
       );
       switchTab('queue');
@@ -977,6 +1087,8 @@ function fillOptionsForm(s) {
   if (els.highest) els.highest.checked = !!s.preferHighestQuality;
   if (els.ytdlp) els.ytdlp.checked = s.useYtDlp !== false;
   if (els.playlist) els.playlist.checked = !!s.downloadPlaylist;
+  if (els.spotifyCookies) els.spotifyCookies.value = s.spotifyCookieFile || '';
+  if (els.spotifyUserAuth) els.spotifyUserAuth.checked = !!s.spotifyUserAuth;
   if (els.smart) els.smart.checked = !!s.smartDetection;
   if (els.dom) els.dom.checked = !!s.scanDom;
   if (els.proxyEnabled) els.proxyEnabled.checked = !!s.proxy?.enabled;
@@ -1002,6 +1114,8 @@ function readOptionsForm() {
     preferHighestQuality: !!els.highest?.checked,
     useYtDlp: !!els.ytdlp?.checked,
     downloadPlaylist: !!els.playlist?.checked,
+    spotifyCookieFile: (els.spotifyCookies?.value || '').trim(),
+    spotifyUserAuth: !!els.spotifyUserAuth?.checked,
     smartDetection: !!els.smart?.checked,
     scanDom: !!els.dom?.checked,
     proxy: {
@@ -1040,6 +1154,7 @@ async function refreshStreams() {
       return;
     }
     watching = res.watching !== false;
+    spotdlAvailable = res.spotdlAvailable !== false;
     updateWatchButton();
     streamsByUrl = new Map((res.streams || []).map((s) => [s.url, s]));
     renderStreams();
@@ -1181,6 +1296,7 @@ async function saveOptions() {
       return;
     }
     fillOptionsForm(res.settings);
+    renderStreams();
     const proxy = res.proxy;
     if (proxy && !proxy.ok && res.settings.proxy.enabled) {
       setOptionsStatus(proxy.error || 'Proxy failed', true);
@@ -1226,16 +1342,17 @@ on(els.saveOptions, 'click', () => saveOptions());
 on(els.testProxy, 'click', () => testProxy());
 on(els.recheckYtDlp, 'click', async () => {
   setText(els.ytdlpStatus, 'Checking…');
-  els.ytdlpStatus.style.color = 'var(--ink-dim)';
+  els.ytdlpStatus.style.color = 'var(--ink-3)';
   await refreshYtDlpStatus();
-  showToast('Checked yt-dlp native host');
+  await refreshStreams();
+  showToast('Checked native bridge');
 });
 on(els.copyInstallCmd, 'click', async () => {
   const extId = browser?.runtime?.id || '';
-  const cmd = `./scripts/install-host.sh ${extId}`.trim();
+  const cmd = `./scripts/install-host.sh ${extId} && pipx install spotdl && pipx inject spotdl pysocks`;
   try {
     await navigator.clipboard.writeText(cmd);
-    showToast(`Copied: ${cmd}`);
+    showToast('Copied native bridge setup command');
   } catch {
     showToast(`Run in terminal: ${cmd}`);
   }

@@ -56,7 +56,7 @@
         <div class="settings-head">
           <div>
             <h2>Settings</h2>
-            <p>Downloads, detection, yt-dlp and network.</p>
+            <p>Downloads, detection, native bridge and network.</p>
           </div>
           <button type="button" id="btn-options-close" class="icon-btn" aria-label="Close settings" title="Close settings">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -129,15 +129,35 @@
         </section>
 
         <section class="settings-group">
-          <h3>yt-dlp bridge</h3>
+          <h3>Native bridge</h3>
           <div class="bridge-row">
             <span class="bridge-dot" id="ytdlp-dot" aria-hidden="true"></span>
-            <p>Native host: <span id="ytdlp-status">checking…</span></p>
+            <p>Host: <span id="ytdlp-status">checking…</span></p>
           </div>
+          <p class="hint">
+            Spotify uses spotDL for metadata, cover art and YouTube matching. If YouTube is
+            blocked, enable a proxy in Network or use a VPN. Private playlists need spotDL
+            Spotify user auth; public playlists work out of the box. For SOCKS5, run
+            <code>pipx inject spotdl pysocks</code>.
+          </p>
+          <label class="field">
+            <span class="field-label">YT Music cookies file (optional)</span>
+            <input
+              id="opt-spotify-cookies"
+              class="text-input"
+              type="text"
+              placeholder="~/cookies.txt"
+              spellcheck="false"
+            />
+          </label>
+          <label class="switch-row">
+            <span>Use Spotify account for private playlists (spotDL user auth)</span>
+            <input type="checkbox" id="opt-spotify-user-auth" />
+          </label>
           <div class="settings-actions">
             <button type="button" id="btn-recheck-ytdlp" class="btn btn-secondary btn-small">Check connection</button>
-            <button type="button" id="btn-copy-install-cmd" class="btn btn-quiet btn-small" title="Copy terminal command to register the native host">
-              Copy install command
+            <button type="button" id="btn-copy-install-cmd" class="btn btn-quiet btn-small" title="Copy terminal commands to register the native host and install spotDL">
+              Copy setup command
             </button>
           </div>
         </section>
@@ -211,7 +231,7 @@
               <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
             </div>
             <h2>No signal yet</h2>
-            <p>Play the video, then scan the page. HLS, MP4/WebM and player sources are picked up automatically.</p>
+            <p>Play the video, then scan the page. HLS, MP4/WebM, player sources and Spotify pages are picked up automatically.</p>
             <div class="empty-actions">
               <button type="button" id="btn-empty-scan" class="btn btn-secondary">Scan page</button>
               <button type="button" id="btn-empty-reload" class="btn btn-quiet">Reload once</button>
@@ -253,13 +273,20 @@
 
     <template id="stream-template">
       <li class="stream-card">
-        <div class="stream-head">
-          <div class="badges"></div>
-          <time class="stream-time"></time>
+        <div class="stream-body">
+          <div class="stream-cover" hidden>
+            <img alt="" loading="lazy" referrerpolicy="no-referrer" />
+          </div>
+          <div class="stream-main">
+            <div class="stream-head">
+              <div class="badges"></div>
+              <time class="stream-time"></time>
+            </div>
+            <h2 class="stream-url"></h2>
+            <p class="stream-endpoint"></p>
+            <p class="stream-meta"></p>
+          </div>
         </div>
-        <h2 class="stream-url" title=""></h2>
-        <p class="stream-endpoint"></p>
-        <p class="stream-meta"></p>
         <div class="stream-controls">
           <label class="field field-quality">
             <span class="field-label">Quality</span>

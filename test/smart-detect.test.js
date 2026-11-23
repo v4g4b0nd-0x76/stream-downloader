@@ -33,6 +33,23 @@ describe('smart detection', () => {
     assert.equal(d.kind, 'hls');
   });
 
+  it('ignores Spotify API/rootlist and JSON API playlist paths', () => {
+    assert.equal(
+      classifyMediaRequest(
+        'https://spclient.wg.spotify.com/playlist/v2/user/example/rootlist?decorate=revision&bustCache=1',
+      ),
+      null,
+    );
+    assert.equal(
+      classifyMediaRequest('https://api.example.com/v2/playlist/abc'),
+      null,
+    );
+
+    const heuristic = classifyMediaRequest('https://cdn.example/playlist/abc');
+    assert.equal(heuristic.kind, 'hls');
+    assert.equal(heuristic.reason, 'playlist-path');
+  });
+
   it('detects progressive mp4 and skips tiny files', () => {
     const big = classifyMediaRequest('https://cdn.example/film.mp4', {
       contentLength: 5_000_000,

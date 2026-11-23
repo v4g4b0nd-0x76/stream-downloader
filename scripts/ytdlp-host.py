@@ -56,6 +56,31 @@ def resolve_ytdlp():
         return override
     return find_executable('yt-dlp') or find_executable('youtube-dl')
 
+def resolve_spotdl():
+    override = os.environ.get("SPOTDL_BIN", "").strip()
+    if override and os.path.isfile(override) and os.access(override, os.X_OK):
+        return override
+    return find_executable('spotdl')
+
+cached_spotdl_version = None
+
+def get_spotdl_version(spotdl_bin):
+    global cached_spotdl_version
+    if cached_spotdl_version is not None:
+        return cached_spotdl_version
+    try:
+        res = subprocess.run(
+            [spotdl_bin, '--version'],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        cached_spotdl_version = (res.stdout or res.stderr).strip()
+    except Exception as e:
+        log_debug(f"spotdl version check error: {e}")
+        cached_spotdl_version = 'ready'
+    return cached_spotdl_version
+
 def send_message(msg):
     with send_lock:
         try:
@@ -96,6 +121,7 @@ cached_version = None
 def handle_check():
     global cached_version
     ytdlp_bin = resolve_ytdlp()
+    spotdl_bin = resolve_spotdl()
     ffmpeg_bin = find_executable('ffmpeg')
     if ytdlp_bin and cached_version is None:
         try:
@@ -104,6 +130,7 @@ def handle_check():
         except Exception as e:
             log_debug(f"version check error: {e}")
             cached_version = "ready"
+    spotdl_version = get_spotdl_version(spotdl_bin) if spotdl_bin else ''
     return {
         'ok': True,
         'available': bool(ytdlp_bin),
@@ -112,6 +139,9 @@ def handle_check():
         'version': cached_version or '',
         'ffmpeg': bool(ffmpeg_bin),
         'ffmpegPath': ffmpeg_bin or '',
+        'spotdl': bool(spotdl_bin),
+        'spotdlPath': spotdl_bin or '',
+        'spotdlVersion': spotdl_version or '',
     }
 
 def handle_download(payload):
@@ -393,6 +423,339 @@ def handle_download(payload):
             'error': str(e),
         })
 
+SPOTIFY_FORMATS = {'mp3', 'm4a', 'opus', 'flac', 'ogg', 'wav'}
+SPOTIFY_BITRATES = {
+    'auto', 'disable', '8k', '16k', '24k', '32k', '40k', '48k', '64k', '80k',
+    '96k', '112k', '128k', '160k', '192k', '224k', '256k', '320k',
+}
+
+def spotify_type_from_url(url):
+    match = re.search(r'/(track|album|playlist|artist)/', url or '')
+    return match.group(1) if match else 'track'
+
+def network_error_hint(text):
+    lowered = (text or '').lower()
+    markers = (
+        'ssl',
+        'ssleoferror',
+        'max retries exceeded',
+        'exceeded with url',
+        'connection',
+        'timed out',
+        'timeout',
+        'failed to establish',
+        'name resolution',
+        'nodename nor servname',
+        'network is unreachable',
+    )
+    return any(marker in lowered for marker in markers)
+
+SPOTIFY_OFFLINE_HINT = (
+    'Cannot reach YouTube/YouTube Music from the native host. '
+    'spotDL needs YouTube access to match audio. Enable a proxy that can reach '
+    'YouTube in Settings -> Network (or use a system VPN), then retry. '
+    'For a SOCKS5 proxy, run "pipx inject spotdl pysocks" first.'
+)
+
+SPOTIFY_PREMIUM_HINT = (
+    '256 kbps needs a valid YouTube Music Premium cookies file. '
+    'Set it in Settings -> Native bridge, or choose 128 kbps. '
+    'If YouTube is blocked, also enable a proxy in Settings -> Network.'
+)
+
+SPOTIFY_AUTH_HINT = (
+    'Spotify refused this playlist (401). It is private or tied to your Spotify '
+    'account. Enable "Use Spotify account for private playlists" in Settings -> '
+    'Native bridge, complete the Spotify login prompt, and retry. Or use a public '
+    'playlist URL.'
+)
+
+def spotify_auth_error_hint(text):
+    lowered = (text or '').lower()
+    markers = ('401', 'unauthorized', 'rootlist', 'failed to fetch playlist')
+    return any(marker in lowered for marker in markers)
+
+def handle_spotify_download(payload):
+    job_id = payload.get('jobId', '')
+    url = (payload.get('url') or '').strip()
+    fmt = (payload.get('format') or 'mp3').lower()
+    if fmt not in SPOTIFY_FORMATS:
+        fmt = 'mp3'
+    bitrate = (payload.get('bitrate') or '128k').strip().lower()
+    if bitrate not in SPOTIFY_BITRATES:
+        bitrate = '128k'
+    if fmt == 'flac':
+        bitrate = 'auto'
+
+    cookie_file = os.path.expanduser((payload.get('cookieFile') or '').strip())
+    cookie_ok = bool(cookie_file and os.path.isfile(cookie_file))
+    if bitrate == '256k' and not cookie_ok:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': SPOTIFY_PREMIUM_HINT,
+        })
+        return
+
+    try:
+        threads = str(max(1, min(16, int(payload.get('threads') or 4))))
+    except Exception:
+        threads = '4'
+
+    spotdl_bin = resolve_spotdl()
+    if not spotdl_bin:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': 'spotDL executable not found. Install it with "pipx install spotdl" and reconnect the native host.',
+        })
+        return
+
+    download_dir = os.path.expanduser('~/Downloads')
+    os.makedirs(download_dir, exist_ok=True)
+    spotify_type = spotify_type_from_url(url)
+    output_template = (
+        '{title} [{list-position}].{output-ext}'
+        if spotify_type == 'playlist'
+        else '{artists} - {title}.{output-ext}'
+    )
+
+    cmd = [
+        spotdl_bin,
+        'download',
+        url,
+        '--format',
+        fmt,
+        '--bitrate',
+        bitrate,
+        '--threads',
+        threads,
+        '--output',
+        output_template,
+        '--simple-tui',
+        '--log-level',
+        'INFO',
+        '--print-errors',
+        '--overwrite',
+        'skip',
+    ]
+
+    ffmpeg_bin = find_executable('ffmpeg')
+    if ffmpeg_bin:
+        cmd.extend(['--ffmpeg', ffmpeg_bin])
+
+    proxy = (payload.get('proxy') or '').strip()
+    if proxy:
+        cmd.extend(['--proxy', proxy])
+
+    if cookie_ok:
+        cmd.extend(['--cookie-file', cookie_file])
+
+    if payload.get('userAuth'):
+        cmd.append('--user-auth')
+
+    try:
+        proc_env = os.environ.copy()
+        proc_env['NO_COLOR'] = '1'
+        proc_env['PYTHONUNBUFFERED'] = '1'
+        if proxy:
+            # spotDL uses requests for YouTube Music metadata as well as yt-dlp;
+            # env vars make the proxy apply to both paths.
+            proc_env['HTTP_PROXY'] = proxy
+            proc_env['HTTPS_PROXY'] = proxy
+            proc_env['ALL_PROXY'] = proxy
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=proc_env,
+            preexec_fn=os.setsid if hasattr(os, 'setsid') else None,
+        )
+        if job_id:
+            with active_lock:
+                active_processes[job_id] = proc
+
+        output_lines = []
+        completed = 0
+        total = 0
+        last_song = ''
+
+        ansi_re = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+        complete_re = re.compile(r'^(\d+)\s*/\s*(\d+)\s+complete$')
+        phase_re = re.compile(
+            r'^(.+?):\s+(Searching for song|Getting audio meta|Downloading|'
+            r'Converting|Embedding metadata|Done|Error)$'
+        )
+        downloaded_re = re.compile(r'^Downloaded\s+"(.+?)":')
+
+        for line in proc.stdout:
+            line_str = ansi_re.sub('', line.strip()).strip()
+            line_str = re.sub(r'^(?:INFO|DEBUG|WARNING|ERROR|MATCH):\s*', '', line_str)
+            if not line_str:
+                continue
+            output_lines.append(line_str)
+
+            lowered_line = line_str.lower()
+            if any(
+                token in lowered_line
+                for token in (
+                    'user auth',
+                    'login',
+                    'log in',
+                    'authorize',
+                    'sign in',
+                    'open the following',
+                )
+            ):
+                send_message({
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'percent': 0,
+                    'message': 'Spotify login required — complete the prompt in your browser',
+                    'phase': 'inspect',
+                })
+                continue
+
+            if line_str.startswith('Processing query:'):
+                send_message({
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'percent': 0,
+                    'message': 'Resolving Spotify metadata…',
+                    'phase': 'inspect',
+                })
+                continue
+
+            m_complete = complete_re.match(line_str)
+            if m_complete:
+                completed = int(m_complete.group(1))
+                total = int(m_complete.group(2))
+                percent = round((completed / total) * 100, 1) if total else 0
+                send_message({
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'percent': percent,
+                    'message': f"{completed}/{total} tracks complete",
+                    'phase': 'downloading',
+                    'itemIndex': completed,
+                    'itemCount': total,
+                })
+                continue
+
+            m_phase = phase_re.match(line_str)
+            if m_phase:
+                song = m_phase.group(1).strip()
+                phase_name = m_phase.group(2)
+                if phase_name == 'Downloading':
+                    last_song = song
+                percent = round((completed / total) * 100, 1) if total else 0
+                item_index = min(completed + 1, total) if total else 0
+                out_phase = (
+                    'saving'
+                    if phase_name in ('Converting', 'Embedding metadata', 'Done')
+                    else 'downloading'
+                )
+                send_message({
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'percent': percent,
+                    'message': f"{song} · {phase_name}",
+                    'phase': out_phase,
+                    'itemIndex': item_index,
+                    'itemCount': total or None,
+                })
+                continue
+
+            m_downloaded = downloaded_re.match(line_str)
+            if m_downloaded:
+                last_song = m_downloaded.group(1).strip()
+
+        proc.wait()
+        ret = proc.returncode
+
+        with active_lock:
+            active_processes.pop(job_id, None)
+
+        if ret == 0:
+            if completed == 0:
+                recent = output_lines[-40:]
+                if spotify_auth_error_hint('\n'.join(recent)):
+                    send_message({
+                        'type': 'error',
+                        'jobId': job_id,
+                        'ok': False,
+                        'error': SPOTIFY_AUTH_HINT,
+                    })
+                    return
+                if any(network_error_hint(line) for line in recent):
+                    send_message({
+                        'type': 'error',
+                        'jobId': job_id,
+                        'ok': False,
+                        'error': (
+                            SPOTIFY_PREMIUM_HINT
+                            if bitrate == '256k'
+                            else SPOTIFY_OFFLINE_HINT
+                        ),
+                    })
+                    return
+            count = completed or total or 1
+            final_name = (
+                f"{count} tracks" if count > 1 else f"{last_song or 'track'}.{fmt}"
+            )
+            send_message({
+                'type': 'done',
+                'jobId': job_id,
+                'ok': True,
+                'filename': final_name,
+                'filenames': [],
+                'count': count,
+                'isPlaylist': spotify_type in ('playlist', 'album', 'artist'),
+                'path': download_dir,
+            })
+        else:
+            err_msg = next(
+                (l for l in reversed(output_lines) if 'error' in l.lower()),
+                '',
+            ) or (
+                output_lines[-1]
+                if output_lines
+                else f"spotDL exited with error code {ret}"
+            )
+            recent = output_lines[-40:]
+            has_network_error = network_error_hint(err_msg) or any(
+                network_error_hint(line) for line in recent
+            )
+            if spotify_auth_error_hint(err_msg) or spotify_auth_error_hint(
+                '\n'.join(recent)
+            ):
+                err_msg = SPOTIFY_AUTH_HINT
+            elif bitrate == '256k':
+                err_msg = SPOTIFY_PREMIUM_HINT
+            elif has_network_error:
+                err_msg = SPOTIFY_OFFLINE_HINT
+            send_message({
+                'type': 'error',
+                'jobId': job_id,
+                'ok': False,
+                'error': err_msg,
+            })
+
+    except Exception as e:
+        with active_lock:
+            active_processes.pop(job_id, None)
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': str(e),
+        })
+
 def handle_cancel(payload):
     job_id = payload.get('jobId', '')
     with active_lock:
@@ -425,6 +788,9 @@ def main():
                 send_message({'action': 'check', **handle_check()})
             elif action == 'download':
                 t = threading.Thread(target=handle_download, args=(msg,), daemon=True)
+                t.start()
+            elif action == 'spotify_download':
+                t = threading.Thread(target=handle_spotify_download, args=(msg,), daemon=True)
                 t.start()
             elif action == 'cancel':
                 handle_cancel(msg)

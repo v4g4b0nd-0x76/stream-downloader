@@ -230,7 +230,7 @@
         </div>
         <div class="type-row">
           <span class="type-label">body / 13</span>
-          <span>Play the video, then scan the page. HLS, MP4/WebM and player sources are picked up automatically.</span>
+          <span>Play the video, then scan the page. HLS, MP4/WebM, player sources and Spotify pages are picked up automatically.</span>
         </div>
         <div class="type-row">
           <span class="type-label">meta / 11</span>
@@ -278,47 +278,106 @@
       </section>
 
       <section class="doc-section">
-        <h2>Stream card</h2>
-        <div class="sample-card">
-          <article class="stream-card">
-            <div class="stream-head">
-              <div class="badges">
-                <span class="badge badge-master">HLS Master</span>
-                <span class="badge badge-format">FMP4</span>
+        <h2>Source cards</h2>
+        <div class="stack">
+          <div class="sample-card">
+            <article class="stream-card">
+              <div class="stream-body">
+                <div class="stream-main">
+                  <div class="stream-head">
+                    <div class="badges">
+                      <span class="badge badge-master">HLS Master</span>
+                      <span class="badge badge-format">FMP4</span>
+                    </div>
+                    <time class="stream-time">09:36:12 AM</time>
+                  </div>
+                  <h2 class="stream-url">Aurora — Official Feature Film</h2>
+                  <p class="stream-endpoint">https://vod.example.com/hls/master.m3u8?token=8f3a1c</p>
+                  <p class="stream-meta">3 qualities available</p>
+                </div>
               </div>
-              <time class="stream-time">09:36:12 AM</time>
-            </div>
-            <h2 class="stream-url">Aurora — Official Feature Film</h2>
-            <p class="stream-endpoint">https://vod.example.com/hls/master.m3u8?token=8f3a1c</p>
-            <p class="stream-meta">3 qualities available</p>
-            <div class="stream-controls">
-              <label class="field">
-                <span class="field-label">Quality</span>
-                <select class="select">
-                  <option>1080p · 5.2 Mbps</option>
-                  <option>720p · 2.8 Mbps</option>
-                </select>
-              </label>
-              <label class="field">
-                <span class="field-label">Format</span>
-                <select class="select">
-                  <option>MP4 (Video)</option>
-                  <option>MP4 (Audio)</option>
-                </select>
-              </label>
-            </div>
-            <div class="stream-actions">
-              <button type="button" class="btn btn-download">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <path d="M12 3v12" stroke-linecap="round" />
-                  <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
-                  <path d="M5 21h14" stroke-linecap="round" />
-                </svg>
-                <span class="btn-label">Download</span>
-              </button>
-              <button type="button" class="btn btn-quiet btn-copy-cmd">Copy command</button>
-            </div>
-          </article>
+              <div class="stream-controls">
+                <label class="field">
+                  <span class="field-label">Quality</span>
+                  <select class="select">
+                    <option>1080p · 5.2 Mbps</option>
+                    <option>720p · 2.8 Mbps</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Format</span>
+                  <select class="select">
+                    <option>MP4 (Video)</option>
+                    <option>MP4 (Audio)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="stream-actions">
+                <button type="button" class="btn btn-download">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M12 3v12" stroke-linecap="round" />
+                    <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M5 21h14" stroke-linecap="round" />
+                  </svg>
+                  <span class="btn-label">Download</span>
+                </button>
+                <button type="button" class="btn btn-quiet btn-copy-cmd">Copy command</button>
+              </div>
+            </article>
+          </div>
+
+          <div class="sample-card">
+            <article class="stream-card">
+              <div class="stream-body">
+                <div class="stream-cover">
+                  <img
+                    alt="Late Night Drive cover"
+                    src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%237d2e46'/%3E%3Cstop offset='1' stop-color='%23e58b45'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' fill='url(%23g)'/%3E%3Ccircle cx='46' cy='20' r='9' fill='none' stroke='%23ffe3bd' stroke-opacity='.7'/%3E%3C/svg%3E"
+                  />
+                </div>
+                <div class="stream-main">
+                  <div class="stream-head">
+                    <div class="badges">
+                      <span class="badge badge-master">Spotify Playlist</span>
+                      <span class="badge badge-format">DOM</span>
+                    </div>
+                    <time class="stream-time">10:56:27 AM</time>
+                  </div>
+                  <h2 class="stream-url">Late Night Drive</h2>
+                  <p class="stream-endpoint">https://open.spotify.com/playlist/37i9dQZF1E8UXBoz02kGID</p>
+                  <p class="stream-meta">Playlist · 42 tracks · 2 hr 38 min · cover + tags via spotDL</p>
+                </div>
+              </div>
+              <div class="stream-controls">
+                <label class="field">
+                  <span class="field-label">Bitrate</span>
+                  <select class="select">
+                    <option>128 kbps (standard)</option>
+                    <option>256 kbps (YT Music Premium)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Format</span>
+                  <select class="select">
+                    <option>MP3 (Audio)</option>
+                    <option>M4A (AAC Audio)</option>
+                    <option>FLAC (Lossless)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="stream-actions">
+                <button type="button" class="btn btn-download">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M12 3v12" stroke-linecap="round" />
+                    <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M5 21h14" stroke-linecap="round" />
+                  </svg>
+                  <span class="btn-label">Download playlist</span>
+                </button>
+                <button type="button" class="btn btn-quiet btn-copy-cmd">Copy command</button>
+              </div>
+            </article>
+          </div>
         </div>
       </section>
 
@@ -332,7 +391,7 @@
             </div>
             <strong class="job-title">Aurora — Official Feature Film.mp4</strong>
             <p class="job-time">time=00:05:12.00 / 02:04:00</p>
-            <p class="job-meta">MP4 (Video) · 128.0 MB · 4.2 MB/s</p>
+            <p class="job-meta">MP4 (Video) · 128.0 MB</p>
             <div class="job-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42">
               <div class="job-progress-fill" style="width: 42%"></div>
             </div>

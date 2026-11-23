@@ -63,6 +63,7 @@ stream cards.
 | `--radius-lg` | 10px | Stream cards |
 | `--radius` | 7px | Buttons, icon buttons, inputs |
 | `--radius-sm` | 4px | Selects, badges, tab count |
+| — | 6px | Spotify cover art |
 | — | 1–3px | Signal LEDs and the technical switch track |
 
 No pill-shaped controls. Rounding is deliberately restrained.
@@ -91,6 +92,17 @@ without replacement. Inputs, selects, buttons, and tabs all inherit it.
 - **Icon:** 30px square with hairline border for settings and close.
 - **Listen toggle:** 34px outlined toggle with a square signal LED.
 
+## Source Cards
+
+- One card per detected source. HLS duplicates are consolidated before render, and a
+  master playlist replaces earlier media-playlist cards.
+- A source card may carry a 64px square cover image (Spotify). The cover uses a 6px
+  radius, a 1px `--line` border, `object-fit: cover`, and no decorative overlay.
+- Spotify cards relabel the Quality field to **Bitrate** and offer MP3, M4A, Opus, and
+  FLAC. The primary action becomes **Download playlist / album / artist / track**.
+- The cover art is metadata artwork, not UI chrome. Do not apply the signal accent or
+  gradient overlays to it.
+
 ## Motion
 
 - Micro transitions: 140ms ease for color, border, and background.
@@ -115,7 +127,7 @@ without replacement. Inputs, selects, buttons, and tabs all inherit it.
 
 ## Not Yet Tokenized
 
-Type sizes, spacing steps, and the 1–3px indicator/switch radii are still component
-literals. They are documented here so a later pass can promote them if the system
-grows. Colors, font stacks, the three primary radii, and focus are real CSS custom
-properties consumed by the UI.
+Type sizes, spacing steps, the 6px cover radius, and the 1–3px indicator/switch radii
+are still component literals. They are documented here so a later pass can promote them
+if the system grows. Colors, font stacks, the three primary radii, and focus are real
+CSS custom properties consumed by the UI.

@@ -1,6 +1,8 @@
 # Stream Save — Browser Video Downloader
 
-Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`) playlists, lets you pick quality / format, and downloads the video **entirely in the browser** — no ffmpeg for HLS. YouTube videos and playlists use an optional yt-dlp native helper.
+Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`) playlists, lets you pick quality / format, and downloads the video **entirely in the browser** — no ffmpeg for HLS. YouTube and Spotify use an optional native helper (yt-dlp and spotDL).
+
+[Usage guide](docs/USAGE.md) · [Installation](INSTALL.md) · [Troubleshooting](INSTALL.md#troubleshooting)
 
 ## Features
 
@@ -12,8 +14,19 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **Download options** — concurrency, retries, format, filename template, live cap, save-as dialog
 - **YouTube video** — downloads video or audio through the optional yt-dlp native host
 - **YouTube playlists** — detects playlist pages (and watch pages carrying a `list` param) and downloads every item as MP4 video or MP3 audio, saved as `<title> [NN].<ext>`
+- **Spotify tracks / albums / playlists / artist pages** — detects Spotify pages and downloads through the optional spotDL bridge, with Spotify cover art and tags, MP3/M4A/Opus/FLAC and per-track progress
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
+
+## Screenshots
+
+<p>
+  <img src="docs/screenshots/spotify.png" alt="Spotify playlist source card with cover art" width="360">
+  <img src="docs/screenshots/queue.png" alt="Download queue with HLS and Spotify jobs" width="360">
+</p>
+
+See the [usage guide](docs/USAGE.md) for HLS, YouTube, Spotify, queue, history, and
+settings screenshots with step-by-step instructions.
 
 ## How downloads work (no ffmpeg)
 
@@ -42,6 +55,49 @@ HLS and progressive downloads stay fully in-browser. YouTube needs the optional
 
 The global *Allow downloading full YouTube playlists / mixes* option still applies
 to single-video cards that carry a playlist parameter.
+
+## Spotify tracks, albums, playlists & artists (spotDL)
+
+Spotify does not provide downloadable audio through its public API. Stream Save uses
+[spotDL](https://github.com/spotDL/spotify-downloader) as an optional local bridge:
+spotDL reads Spotify metadata (title, artists, album, cover), matches the audio on
+YouTube, downloads it, and embeds the Spotify cover art and tags. **No audio is fetched
+from Spotify.**
+
+1. Install spotDL, PySocks (for SOCKS5 proxies), and make sure `ffmpeg` is on your PATH:
+   ```bash
+   pipx install spotdl
+   pipx inject spotdl pysocks
+   ```
+2. Re-run the native host installer so the bridge picks up spotDL:
+   ```bash
+   ./scripts/install-host.sh <YOUR_EXTENSION_ID>
+   ```
+3. Open the popup → gear → **Check connection**. The status should show
+   `yt-dlp · spotDL · ffmpeg`.
+4. Open a Spotify track, album, playlist, or artist page, then scan the page. A
+   Spotify card appears with the cover image, title, and type.
+5. Pick a format (MP3 / M4A / Opus / FLAC) and bitrate, then press **Download**.
+   Queue progress reports the current track and `X/Y` completion.
+
+Notes:
+
+- **spotDL needs YouTube access for matching.** If YouTube or YouTube Music is blocked
+  on your network, enable a proxy that can reach YouTube in Settings → Network, or use
+  a system VPN. For SOCKS5 proxies, install PySocks with
+  `pipx inject spotdl pysocks`. HTTP(S) proxies usually work without extra packages.
+- **256 kbps is only offered when a YouTube Music Premium cookies file is configured.**
+  Set it in Settings → Native bridge; otherwise 128 kbps and Match source are used.
+- **Private/user playlists** can return a 401 rootlist error. Enable **Use Spotify
+  account for private playlists** in Settings → Native bridge, complete the spotDL
+  login prompt, and retry. Public playlists work out of the box.
+- The **currently playing track** is detected as a separate Spotify Track card with its
+  cover art, even when the page itself is a library or private playlist.
+- Spotify Radio is a playback feature, not a public URL. Use a Spotify playlist or
+  artist page instead. A generated seed playlist can be downloaded the same way.
+- spotDL resolves metadata and matches audio on YouTube. Respect Spotify's and
+  YouTube's terms and copyright law. This bridge is optional and intended for
+  personal use.
 
 ## Install — Chrome / Edge / Brave / Chromium
 
@@ -92,9 +148,12 @@ npm test
 manifest.json          # MV3 — Chrome + Firefox
 background.js          # m3u8 detection + download orchestration
 popup/                 # UI
+docs/                  # Usage guide + screenshots
 lib/m3u8-parser.js     # Master / media playlist parser
+lib/spotify.js         # Spotify URL / bitrate / output helpers
+lib/stream-groups.js   # HLS duplicate consolidation
 download/              # Parallel fetch + safe concat muxer
-scripts/               # yt-dlp native messaging host + installer
+scripts/               # yt-dlp/spotDL native messaging host + installer
 test/                  # Node test suite
 ```
 
@@ -108,8 +167,14 @@ test/                  # Node test suite
 | `tabs` / `scripting` | Refresh tab + DOM scan |
 | `storage` | Settings + detected streams |
 | `downloads` | Save the assembled file |
-| `nativeMessaging` | Talk to the optional yt-dlp host for YouTube videos/playlists |
+| `nativeMessaging` | Talk to the optional native bridge for YouTube (yt-dlp) and Spotify (spotDL) |
 | `host_permissions: <all_urls>` | Fetch playlists and segments from CDNs |
+
+## Documentation
+
+- [Usage guide](docs/USAGE.md) — screenshots and step-by-step workflows
+- [Installation guide](INSTALL.md)
+- [Troubleshooting](INSTALL.md#troubleshooting)
 
 ## Privacy
 

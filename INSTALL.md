@@ -1,5 +1,7 @@
 # Installation guide
 
+For screenshots and step-by-step workflows, see the [usage guide](docs/USAGE.md).
+
 ## Chrome, Edge, Brave, Opera (Chromium)
 
 1. Open the extensions page:
@@ -54,11 +56,46 @@ YouTube downloads require the optional native host plus `yt-dlp` and `ffmpeg`:
 ./scripts/install-host.sh <YOUR_EXTENSION_ID>
 ```
 
-Copy the extension ID from `chrome://extensions` (or use the popup's **Copy install
-cmd** button). Then reload the extension. Open a playlist page and a **YouTube
+Copy the extension ID from `chrome://extensions` (or use the popup's **Copy setup
+command** button). Then reload the extension. Open a playlist page and a **YouTube
 Playlist** card appears — pick MP4 or MP3 and press **Download playlist**. Files are
 saved to `~/Downloads` as `<title> [NN].<ext>` where `NN` is the playlist position.
 The popup's gear menu shows the host status and has a **Check connection** button.
+
+## Spotify tracks, albums, playlists & artists (spotDL)
+
+Spotify does not expose downloadable audio through its API. Stream Save uses spotDL as
+an optional local bridge: Spotify metadata (title, artists, album, cover) is matched to
+YouTube audio, then saved with Spotify artwork and tags. No audio comes from Spotify.
+
+1. Install spotDL, PySocks (for SOCKS5 proxies), and ensure `ffmpeg` is available:
+   ```bash
+   pipx install spotdl
+   pipx inject spotdl pysocks
+   ```
+2. Re-run the native host installer:
+   ```bash
+   ./scripts/install-host.sh <YOUR_EXTENSION_ID>
+   ```
+3. Popup → gear → **Check connection**. The status should include `spotDL`.
+4. Open a Spotify track, album, playlist, or artist page and scan it. Choose MP3, M4A,
+   Opus, or FLAC plus a bitrate, then press Download. The Queue tab reports the current
+   track and `X/Y` completion.
+5. Optional: set a YouTube Music Premium cookies file in Settings → Native bridge.
+   256 kbps is only offered when that file is configured; otherwise use 128 kbps or
+   Match source.
+
+spotDL must reach YouTube or YouTube Music for matching. If they are blocked on your
+network, enable a proxy that can reach YouTube in Settings → Network or use a system
+VPN. HTTP(S) proxies work directly; SOCKS5 needs PySocks (`pipx inject spotdl pysocks`).
+
+Private/user playlists may return `401` / rootlist errors. Enable **Use Spotify account
+for private playlists** in Settings → Native bridge and complete the spotDL login
+prompt; public playlists work without it. The currently playing track is also detected
+as a Spotify Track card, so single songs can be downloaded from a library page.
+
+Spotify Radio is not a public URL. Use a playlist or artist page instead. spotDL
+matches audio on YouTube; respect Spotify and YouTube terms and copyright law.
 
 ## Download options & SOCKS5 proxy
 
@@ -82,6 +119,12 @@ Disable the proxy when you are done so normal browsing is unaffected.
 | `.ts` won’t play in the browser | Expected — open it in VLC, mpv, or similar. fMP4 streams save as `.mp4`. |
 | Firefox missing after restart | Temporary add-ons don’t persist; reload via `about:debugging` or sign the add-on. |
 | Proxy test fails | Confirm the SOCKS5 server is running and reachable; check host/port/auth. |
+| Spotify card says “spotDL not connected” | Run `pipx install spotdl`, re-run `./scripts/install-host.sh <ID>`, then Settings → **Check connection**. |
+| `SSLError` / `SSLEOFError` / “Cannot reach YouTube” | The native host cannot reach YouTube, so spotDL cannot match audio. Enable a proxy that can reach YouTube in Settings → Network, or use a VPN. For SOCKS5 run `pipx inject spotdl pysocks`; HTTP(S) proxies work directly. |
+| `401` / `Failed to fetch playlist` / `rootlist` | The playlist is private or tied to your Spotify account. Enable **Use Spotify account for private playlists** in Settings → Native bridge and complete the login prompt, or use a public playlist URL. |
+| 256 kbps fails or is missing | 256 kbps needs a valid YouTube Music Premium cookies file in Settings → Native bridge. Use 128 kbps while testing. |
+| spotDL downloads the wrong song | Matching is metadata-based; try a playlist or add the artist/album to the search. spotDL embeds Spotify cover/tags, not Spotify audio. |
+| Spotify Radio has no card | Spotify Radio is playback-only. Use a playlist or artist page instead. |
 | Whole browser uses proxy | Expected on Chromium while proxy is enabled — turn it off in options. |
 
 ## Updating after code changes
@@ -96,7 +139,7 @@ Open the extension popup → tabs at the top:
 
 | Tab | What it shows |
 |-----|----------------|
-| **Streams** | Detected HLS / video URLs |
+| **Streams** | Detected HLS / video / YouTube / Spotify sources |
 | **Queue** | Active + queued downloads with live % |
 | **History** | Last 50 finished / failed saves |
 

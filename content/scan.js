@@ -11,6 +11,8 @@
   const seen = new Set();
   let lastReportedVideoId = '';
   let lastReportedPlaylistId = '';
+  let lastReportedSpotify = '';
+  let lastReportedSpotifyNow = '';
 
   function checkYouTubePage() {
     if (!location.hostname.includes('youtube.com')) return;
@@ -85,6 +87,103 @@
       .catch(() => {});
   }
 
+  function checkSpotifyPage() {
+    const host = location.hostname.toLowerCase();
+    if (!(host === 'spotify.com' || host.endsWith('.spotify.com'))) return;
+    const match = location.pathname.match(/\/(track|album|playlist|artist)\/([A-Za-z0-9]+)/);
+    if (!match) return;
+    const spotifyType = match[1];
+    const spotifyId = match[2];
+
+    const meta = (selector) =>
+      document.querySelector(selector)?.getAttribute('content')?.trim() || '';
+
+    const title = (
+      meta('meta[property="og:title"]') ||
+      document.title?.replace(/\s*\|\s*Spotify$/i, '').trim() ||
+      `Spotify ${spotifyType}`
+    ).trim();
+
+    const coverUrl =
+      meta('meta[property="og:image"]') ||
+      meta('meta[name="twitter:image"]') ||
+      document.querySelector('img[data-testid="cover-art-image"]')?.src ||
+      '';
+
+    const description =
+      meta('meta[property="og:description"]') ||
+      meta('meta[name="description"]') ||
+      '';
+
+    const signature = `${spotifyType}:${spotifyId}:${title}:${coverUrl}:${description}`;
+    if (signature === lastReportedSpotify) return;
+    lastReportedSpotify = signature;
+
+    api.runtime
+      .sendMessage({
+        type: 'spotifyMediaDetected',
+        spotifyType,
+        spotifyId,
+        url: `https://open.spotify.com/${spotifyType}/${spotifyId}`,
+        pageUrl: location.href,
+        title,
+        coverUrl,
+        description,
+      })
+      .catch(() => {});
+  }
+
+  function checkSpotifyNowPlaying() {
+    const host = location.hostname.toLowerCase();
+    if (!(host === 'spotify.com' || host.endsWith('.spotify.com'))) return;
+
+    const widget =
+      document.querySelector('[data-testid="now-playing-widget"]') ||
+      document.querySelector('[data-testid="now-playing-bar"]');
+    if (!widget) return;
+
+    const link =
+      widget.querySelector('a[data-testid="context-item-link"][href*="/track/"]') ||
+      widget.querySelector('a[href*="/track/"]');
+    if (!link) return;
+
+    const href = link.getAttribute('href') || link.href || '';
+    const match = href.match(/\/track\/([A-Za-z0-9]+)/);
+    if (!match) return;
+
+    const spotifyId = match[1];
+    const title =
+      widget.querySelector('[data-testid="context-item-info-title"]')?.textContent?.trim() ||
+      link.textContent?.trim() ||
+      '';
+    const artist =
+      widget.querySelector('[data-testid="context-item-info-artist"]')?.textContent?.trim() ||
+      widget.querySelector('[data-testid="context-item-info-subtitles"]')?.textContent?.trim() ||
+      '';
+    const coverUrl =
+      widget.querySelector('img[data-testid="cover-art-image"]')?.src ||
+      widget.querySelector('img')?.src ||
+      '';
+
+    const signature = `now:${spotifyId}:${title}:${artist}:${coverUrl}`;
+    if (signature === lastReportedSpotifyNow) return;
+    lastReportedSpotifyNow = signature;
+
+    api.runtime
+      .sendMessage({
+        type: 'spotifyMediaDetected',
+        spotifyType: 'track',
+        spotifyId,
+        url: `https://open.spotify.com/track/${spotifyId}`,
+        pageUrl: location.href,
+        title: title || 'Spotify Track',
+        coverUrl,
+        description: artist,
+        nowPlaying: true,
+      })
+      .catch(() => {});
+  }
+
   function collect() {
     /** @type {string[]} */
     const urls = [];
@@ -137,6 +236,8 @@
 
     checkYouTubePage();
     checkYouTubePlaylistPage();
+    checkSpotifyPage();
+    checkSpotifyNowPlaying();
 
     if (fresh.length) {
       const pageTitle = (

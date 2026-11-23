@@ -13,9 +13,10 @@ import {
   saveSettings,
   applyFilenameTemplate,
 } from './lib/settings.js';
-import { applyProxySettings } from './lib/proxy.js';
+import { applyProxySettings, formatProxyUrl } from './lib/proxy.js';
 import {
   classifyMediaRequest,
+  isSpotifyMediaHost,
   looksLikeHlsBody,
   detectionRank,
   cleanMediaUrl,
@@ -27,6 +28,7 @@ import {
   mergeHlsStreamList,
   consolidateHlsStreams,
 } from './lib/stream-groups.js';
+import { spotifyLabel, createSpotifyFormats } from './lib/spotify.js';
 import {
   HISTORY_KEY,
   HISTORY_CAP,
@@ -115,7 +117,9 @@ async function saveAllStreams(all) {
 
 async function getStreamsForTab(tabId) {
   const all = await loadAllStreams();
-  const list = all[String(tabId)] || [];
+  const list = (all[String(tabId)] || []).filter(
+    (s) => !(s.kind === 'hls' && isSpotifyMediaHost(s.url)),
+  );
   return consolidateHlsStreams(list).sort((a, b) => detectionRank(b) - detectionRank(a));
 }
 
@@ -125,10 +129,104 @@ function notifyStreamsUpdated(tabId) {
     .catch(() => {});
 }
 
+async function enrichSpotifyStream(tabId, spotifyType, spotifyId, canonicalUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const endpoint = `https://open.spotify.com/oembed?url=${encodeURIComponent(canonicalUrl)}`;
+    const res = await fetch(endpoint, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data?.title && !data?.thumbnail_url) return;
+    const patch = {
+      url: canonicalUrl,
+      pageUrl: canonicalUrl,
+      tabId,
+      detectedAt: Date.now(),
+      kind: 'spotify',
+      spotifyType,
+      spotifyId,
+      source: 'dom',
+    };
+    if (data.title) patch.title = String(data.title);
+    if (data.thumbnail_url) patch.coverUrl = String(data.thumbnail_url);
+    const all = await loadAllStreams();
+    const stillPresent = (all[String(tabId)] || []).some(
+      (s) =>
+        s.kind === 'spotify' &&
+        s.spotifyId === spotifyId &&
+        s.spotifyType === spotifyType,
+    );
+    if (!stillPresent) return;
+    await addStream(tabId, patch);
+  } catch {
+    // oEmbed is best-effort; private items may reject it.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function addStream(tabId, stream) {
   const all = await loadAllStreams();
   const key = String(tabId);
   const list = all[key] ? [...all[key]] : [];
+
+  if (stream.kind === 'spotify' || stream.spotifyId) {
+    if (stream.nowPlaying) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const existing = list[i];
+        if (
+          existing.kind === 'spotify' &&
+          existing.nowPlaying &&
+          existing.spotifyId !== stream.spotifyId
+        ) {
+          list.splice(i, 1);
+        }
+      }
+    }
+
+    const idx = list.findIndex(
+      (s) =>
+        s.kind === 'spotify' &&
+        ((stream.spotifyId &&
+          s.spotifyId === stream.spotifyId &&
+          s.spotifyType === stream.spotifyType) ||
+          s.url === stream.url),
+    );
+
+    if (idx >= 0) {
+      const prev = list[idx];
+      const next = { ...prev, ...stream, detectedAt: prev.detectedAt };
+      next.kind = 'spotify';
+      next.label = `Spotify ${spotifyLabel(next.spotifyType || 'track')}`;
+      next.downloadable = true;
+      next.availableFormats = createSpotifyFormats();
+      const same =
+        prev.kind === next.kind &&
+        prev.title === next.title &&
+        (prev.coverUrl || '') === (next.coverUrl || '') &&
+        (prev.description || '') === (next.description || '') &&
+        prev.spotifyType === next.spotifyType &&
+        prev.spotifyId === next.spotifyId &&
+        !!prev.nowPlaying === !!next.nowPlaying;
+      if (same) return;
+      list[idx] = next;
+    } else {
+      stream.kind = 'spotify';
+      stream.label = `Spotify ${spotifyLabel(stream.spotifyType || 'track')}`;
+      stream.downloadable = true;
+      stream.availableFormats = createSpotifyFormats();
+      list.push(stream);
+    }
+
+    all[key] = list;
+    await saveAllStreams(all);
+    notifyStreamsUpdated(tabId);
+    return;
+  }
 
   if (stream.kind === 'hls') {
     const merged = mergeHlsStreamList(list, { ...stream, tabId });
@@ -149,7 +247,7 @@ async function addStream(tabId, stream) {
         ((stream.playlistId && s.playlistId === stream.playlistId) || s.url === stream.url)
       );
     }
-    if (s.kind === 'youtube-playlist') return false;
+    if (s.kind === 'youtube-playlist' || s.kind === 'spotify') return false;
     if (stream.videoId && s.videoId && s.videoId === stream.videoId) return true;
     if (isYt && s.kind === 'youtube') {
       if (stream.pageUrl && s.pageUrl && stream.pageUrl === s.pageUrl) return true;
@@ -309,6 +407,12 @@ function broadcastProgress(progress) {
           : job.mediaDuration || 0,
         mediaTime: progress.mediaTime || job.mediaTime || '',
         mediaTimeTotal: progress.mediaTimeTotal || job.mediaTimeTotal || '',
+        itemIndex: Number.isFinite(progress.itemIndex)
+          ? progress.itemIndex
+          : job.itemIndex || 0,
+        itemCount: Number.isFinite(progress.itemCount)
+          ? progress.itemCount
+          : job.itemCount || 0,
         trace: appendTrace(job.trace, message),
       };
       if (progress.phase && progress.phase !== 'done' && progress.phase !== 'error') {
@@ -411,6 +515,11 @@ function enqueueDownloadJob(opts) {
     kind: opts.kind || 'hls',
     selectedVariantUrl: opts.selectedVariantUrl,
     title: opts.title || '',
+    spotifyType: opts.spotifyType || '',
+    spotifyId: opts.spotifyId || '',
+    coverUrl: opts.coverUrl || '',
+    description: opts.description || '',
+    trackCount: opts.trackCount,
     status: JobStatus.QUEUED,
     message: 'Queued — waiting to start full download…',
     trace: ['Queued — waiting to start full download…'],
@@ -561,10 +670,7 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
       reject(new Error(errMsg));
     });
 
-    let proxyUrl = '';
-    if (settings.proxy?.enabled && settings.proxy?.host) {
-      proxyUrl = `${settings.proxy.scheme || 'socks5'}://${settings.proxy.host}:${settings.proxy.port || 1080}`;
-    }
+    const proxyUrl = formatProxyUrl(settings.proxy);
 
     const isPlaylistJob = job.kind === 'youtube-playlist' || !!job.playlistId;
     const allowPlaylist = isPlaylistJob || !!settings.downloadPlaylist;
@@ -584,6 +690,101 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
       downloadPlaylist: allowPlaylist,
       playlist: isPlaylistJob,
       playlistId: job.playlistId || '',
+    });
+  });
+}
+
+function downloadViaSpotDl({ job, settings, signal }) {
+  return new Promise((resolve, reject) => {
+    const api = globalThis.browser ?? globalThis.chrome;
+    if (!api?.runtime?.connectNative) {
+      reject(new Error('connectNative unavailable in this browser'));
+      return;
+    }
+
+    let port;
+    try {
+      port = api.runtime.connectNative('com.stream_save.ytdlp');
+    } catch (e) {
+      reject(e);
+      return;
+    }
+
+    let finished = false;
+
+    if (signal) {
+      signal.addEventListener('abort', () => {
+        if (finished) return;
+        finished = true;
+        try {
+          port.postMessage({ action: 'cancel', jobId: job.id });
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+        reject(new Error('Download cancelled'));
+      });
+    }
+
+    port.onMessage.addListener((msg) => {
+      if (finished) return;
+      if (msg.type === 'progress') {
+        broadcastProgress({
+          jobId: job.id,
+          percent: msg.percent,
+          message: msg.message,
+          phase: msg.phase || 'downloading',
+          itemIndex: msg.itemIndex,
+          itemCount: msg.itemCount,
+        });
+      } else if (msg.type === 'done') {
+        finished = true;
+        try {
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+        const filenames = Array.isArray(msg.filenames) ? msg.filenames.filter(Boolean) : [];
+        resolve({
+          filename: msg.filename || 'spotify',
+          filenames,
+          fileCount: Number(msg.count) || filenames.length || 1,
+          format: job.format || 'mp3',
+          bytes: 0,
+          savedViaNative: true,
+          path: msg.path,
+        });
+      } else if (msg.type === 'error') {
+        finished = true;
+        try {
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+        reject(new Error(msg.error || 'spotDL download failed'));
+      }
+    });
+
+    port.onDisconnect.addListener((p) => {
+      if (finished) return;
+      const portObj = p || port;
+      const err = portObj?.error || api.runtime?.lastError;
+      reject(new Error(err?.message || 'spotDL host disconnected'));
+    });
+
+    const proxyUrl = formatProxyUrl(settings.proxy);
+
+    port.postMessage({
+      action: 'spotify_download',
+      jobId: job.id,
+      url: job.url,
+      format: job.format || 'mp3',
+      bitrate: job.selectedVariantUrl || '128k',
+      trackCount: job.trackCount || undefined,
+      threads: settings.concurrency || 4,
+      proxy: proxyUrl,
+      cookieFile: settings.spotifyCookieFile || '',
+      userAuth: !!settings.spotifyUserAuth,
     });
   });
 }
@@ -613,7 +814,21 @@ async function runJob(job) {
     const streamKind = job.kind || 'hls';
     let result;
 
-    if (streamKind === 'youtube' || streamKind === 'youtube-playlist') {
+    if (streamKind === 'spotify') {
+      const info = await checkYtDlpAvailable();
+      if (!info?.ok) {
+        throw new Error(
+          info?.error ||
+            'Native host is not connected. Run ./scripts/install-host.sh, then reconnect in Settings.',
+        );
+      }
+      if (!info.spotdl) {
+        throw new Error(
+          'spotDL is required for Spotify downloads. Install it with "pipx install spotdl", then reconnect the native host in Settings.',
+        );
+      }
+      result = await downloadViaSpotDl({ job, settings, signal });
+    } else if (streamKind === 'youtube' || streamKind === 'youtube-playlist') {
       const isPlaylistJob = streamKind === 'youtube-playlist';
       const ytdlpInfo = settings.useYtDlp !== false ? await checkYtDlpAvailable() : { available: false };
       if (ytdlpInfo.available) {
@@ -704,7 +919,8 @@ async function runJob(job) {
       Number.isFinite(result.fileCount) && result.fileCount > 0
         ? result.fileCount
         : files.length || 1;
-    const savedLabel = fileCount > 1 ? `${fileCount} files` : filename;
+    const unit = streamKind === 'spotify' ? 'tracks' : 'files';
+    const savedLabel = fileCount > 1 ? `${fileCount} ${unit}` : filename;
 
     let downloadId = null;
     if (result.savedViaNative) {
@@ -712,7 +928,10 @@ async function runJob(job) {
       updateJob(job.id, {
         status: JobStatus.SAVING,
         percent: 99,
-        message: fileCount > 1 ? `Saved ${fileCount} files to Downloads folder` : 'Saved to Downloads folder',
+        message:
+          fileCount > 1
+            ? `Saved ${fileCount} ${unit} to Downloads folder`
+            : 'Saved to Downloads folder',
         filename: savedLabel,
         format: result.format,
       });
@@ -851,7 +1070,17 @@ async function enrichHls(stream) {
       if (res.status === 401 || res.status === 403) {
         res = await fetch(stream.url, { credentials: 'include', headers });
       }
-      if (!res.ok) return stream;
+      if (!res.ok) {
+        if (
+          stream.reason === 'hls-path-heuristic' ||
+          stream.reason === 'playlist-path'
+        ) {
+          stream.downloadable = false;
+          stream.kind = 'unknown';
+          stream.label = 'Not HLS';
+        }
+        return stream;
+      }
     }
     const text = await res.text();
     if (!looksLikeHlsBody(text)) {
@@ -1181,6 +1410,7 @@ async function handleMessage(message, sender) {
         watching: watchingEnabled,
         proxyEnabled: !!settings.proxy?.enabled,
         ytdlpAvailable: !!ytdlpInfo.available,
+        spotdlAvailable: !!ytdlpInfo.spotdl,
       };
     }
 
@@ -1269,6 +1499,35 @@ async function handleMessage(message, sender) {
         availableFormats: ['mp4', 'mp3'],
         variants: createYoutubeVariants(false),
       });
+      return { ok: true };
+    }
+
+    case MSG.SPOTIFY_MEDIA_DETECTED: {
+      const fromTab = sender?.tab?.id ?? tabId;
+      if (fromTab == null) return { ok: true };
+      const { spotifyType, spotifyId, title, coverUrl, description } = message;
+      if (!spotifyType || !spotifyId) return { ok: true };
+      const canonical = `https://open.spotify.com/${spotifyType}/${spotifyId}`;
+      await addStream(fromTab, {
+        url: canonical,
+        pageUrl: message.pageUrl || canonical,
+        tabId: fromTab,
+        detectedAt: Date.now(),
+        kind: 'spotify',
+        label: `Spotify ${spotifyLabel(spotifyType)}`,
+        confidence: 1.0,
+        reason: 'spotify-page',
+        downloadable: true,
+        source: 'dom',
+        title: title || `Spotify ${spotifyLabel(spotifyType)}`,
+        spotifyType,
+        spotifyId,
+        coverUrl: coverUrl || '',
+        description: description || '',
+        availableFormats: createSpotifyFormats(),
+        ...(message.nowPlaying ? { nowPlaying: true } : {}),
+      });
+      enrichSpotifyStream(fromTab, spotifyType, spotifyId, canonical).catch(() => {});
       return { ok: true };
     }
 
@@ -1392,7 +1651,20 @@ async function handleMessage(message, sender) {
 
     case MSG.ENQUEUE_DOWNLOAD:
     case MSG.DOWNLOAD_STREAM: {
-      const { url, pageUrl, selectedVariantUrl, format, filename, kind, title } = message;
+      const {
+        url,
+        pageUrl,
+        selectedVariantUrl,
+        format,
+        filename,
+        kind,
+        title,
+        spotifyType,
+        spotifyId,
+        coverUrl,
+        description,
+        trackCount,
+      } = message;
       if (!url) return { ok: false, error: 'url required' };
 
       const job = enqueueDownloadJob({
@@ -1403,6 +1675,11 @@ async function handleMessage(message, sender) {
         filename,
         kind: kind || 'hls',
         title: title || undefined,
+        spotifyType: spotifyType || undefined,
+        spotifyId: spotifyId || undefined,
+        coverUrl: coverUrl || undefined,
+        description: description || undefined,
+        trackCount: trackCount || undefined,
       });
 
       // IMPORTANT: this is enqueue-only. Do NOT claim a file was saved here.
