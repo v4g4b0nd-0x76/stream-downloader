@@ -97,6 +97,26 @@ as a Spotify Track card, so single songs can be downloaded from a library page.
 Spotify Radio is not a public URL. Use a playlist or artist page instead. spotDL
 matches audio on YouTube; respect Spotify and YouTube terms and copyright law.
 
+## Node CLI / TUI
+
+The same engine is available from the terminal. It needs Node.js 18+; YouTube
+needs yt-dlp/ffmpeg, and Spotify needs spotDL/ffmpeg on `PATH`.
+
+```bash
+# from the repository
+npm run cli -- https://cdn.example/master.m3u8
+npm run cli -- https://cdn.example/master.m3u8 --list
+npm run cli -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
+
+# optional global command
+npm link
+stream-save <url>
+```
+
+The CLI spawns `scripts/ytdlp-host.py` directly for YouTube/Spotify, so it does
+not need the extension's native-messaging manifest. See the
+[CLI guide](docs/CLI.md) and [engine architecture](docs/ENGINE.md).
+
 ## Download options & SOCKS5 proxy
 
 Open the popup → gear icon:
@@ -122,6 +142,7 @@ Disable the proxy when you are done so normal browsing is unaffected.
 | Spotify card says “spotDL not connected” | Run `pipx install spotdl`, re-run `./scripts/install-host.sh <ID>`, then Settings → **Check connection**. |
 | `SSLError` / `SSLEOFError` / “Cannot reach YouTube” | The native host cannot reach YouTube, so spotDL cannot match audio. Enable a proxy that can reach YouTube in Settings → Network, or use a VPN. For SOCKS5 run `pipx inject spotdl pysocks`; HTTP(S) proxies work directly. |
 | `401` / `Failed to fetch playlist` / `rootlist` | The playlist is private or tied to your Spotify account. Enable **Use Spotify account for private playlists** in Settings → Native bridge and complete the login prompt, or use a public playlist URL. |
+| `FileNotFoundError` / `youtube-cookies.txt` during audio conversion | The yt-dlp config (`~/.config/yt-dlp/config`) has a placeholder or missing `--cookies` path. Fix that line. **Check connection** now warns about missing cookie paths. |
 | 256 kbps fails or is missing | 256 kbps needs a valid YouTube Music Premium cookies file in Settings → Native bridge. Use 128 kbps while testing. |
 | spotDL downloads the wrong song | Matching is metadata-based; try a playlist or add the artist/album to the search. spotDL embeds Spotify cover/tags, not Spotify audio. |
 | Spotify Radio has no card | Spotify Radio is playback-only. Use a playlist or artist page instead. |

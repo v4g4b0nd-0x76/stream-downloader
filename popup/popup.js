@@ -12,6 +12,12 @@ import {
   spotifyOutputTemplate,
 } from '../lib/spotify.js';
 import {
+  parseHumanDuration,
+  estimateHlsBytes,
+  spotifyBitrateKbps,
+  estimateSpotifyBytes,
+} from '../lib/size.js';
+import {
   createDefaultChoices,
   resolveInitialFormat,
   resolveInitialQuality,
@@ -78,6 +84,7 @@ const els = {
   spotifyUserAuth: el('opt-spotify-user-auth'),
   ytdlpStatus: el('ytdlp-status'),
   ytdlpDot: el('ytdlp-dot'),
+  ytdlpWarning: el('ytdlp-warning'),
   proxyEnabled: el('opt-proxy-enabled'),
   proxyScheme: el('opt-proxy-scheme'),
   proxyHost: el('opt-proxy-host'),
@@ -203,6 +210,36 @@ function formatSize(n) {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
+const hlsDurationCache = new Map();
+
+async function hlsDurationFor(url, stream) {
+  if (!url) return 0;
+  if (hlsDurationCache.has(url)) return hlsDurationCache.get(url);
+
+  const parsed = stream.url === url ? stream.parsed : null;
+  if (parsed?.segments?.length) {
+    const duration = parsed.segments.reduce((sum, seg) => sum + (seg.duration || 0), 0);
+    if (duration > 0) {
+      hlsDurationCache.set(url, duration);
+      return duration;
+    }
+  }
+
+  try {
+    const res = await send(MSG.INSPECT_PLAYLIST, {
+      url,
+      pageUrl: stream.pageUrl,
+      tabId: stream.tabId,
+    });
+    const duration = res?.ok ? Number(res.info?.durationApprox) || 0 : 0;
+    hlsDurationCache.set(url, duration);
+    return duration;
+  } catch {
+    hlsDurationCache.set(url, 0);
+    return 0;
+  }
+}
+
 function formatSpeed(bps) {
   if (!Number.isFinite(bps) || bps <= 0) return null;
   return `${formatSize(bps)}/s`;
@@ -308,6 +345,10 @@ function buildYtDlpCommand(stream, format = 'mp4', quality = '', allowPlaylist =
 
 async function refreshYtDlpStatus() {
   if (!els.ytdlpStatus) return;
+  if (els.ytdlpWarning) {
+    els.ytdlpWarning.hidden = true;
+    els.ytdlpWarning.textContent = '';
+  }
   try {
     const res = await send(MSG.CHECK_YTDLP);
     const info = res?.info;
@@ -343,6 +384,11 @@ async function refreshYtDlpStatus() {
       els.ytdlpStatus.title =
         info?.error ||
         'Run ./scripts/install-host.sh to install the native bridge, and pipx install spotdl for Spotify';
+    }
+    const warnings = Array.isArray(info?.ytdlpWarnings) ? info.ytdlpWarnings : [];
+    if (els.ytdlpWarning && warnings.length) {
+      els.ytdlpWarning.hidden = false;
+      els.ytdlpWarning.textContent = warnings.join(' ');
     }
   } catch (err) {
     setText(els.ytdlpStatus, `Host error: ${err?.message || err}`);
@@ -474,9 +520,8 @@ function metaLine(stream) {
   }
   if (stream.kind === 'progressive') {
     return (
-      [formatSize(stream.contentLength), stream.contentType, stream.reason]
-        .filter(Boolean)
-        .join(' · ') || 'Direct video file'
+      [stream.contentType, stream.reason].filter(Boolean).join(' · ') ||
+      'Direct video file'
     );
   }
   if (stream.kind === 'dash') return 'DASH detected — download not supported yet';
@@ -511,6 +556,7 @@ function streamsFingerprint(streams) {
         s.coverUrl || '',
         s.description || '',
         s.nowPlaying ? 1 : 0,
+        s.contentLength || 0,
         s.downloadable,
       ].join(':'),
     )
@@ -560,6 +606,8 @@ function renderStreams(force = false) {
     const controls = $('.stream-controls', node);
     const downloadBtn = $('.btn-download', node);
     const errorEl = $('.stream-error', node);
+    const sizeEl = $('.stream-size', node);
+    const sizeValueEl = $('.stream-size-value', node);
 
     for (const b of buildBadges(stream)) {
       const span = document.createElement('span');
@@ -660,6 +708,87 @@ function renderStreams(force = false) {
       }
     }
 
+    let sizeToken = 0;
+    async function updateSize() {
+      if (!sizeEl || !sizeValueEl) return;
+      if (isDash || stream.downloadable === false) {
+        sizeEl.hidden = true;
+        return;
+      }
+
+      sizeEl.hidden = false;
+      const token = ++sizeToken;
+      const fmt = formatEl?.value || activeFormat;
+      const quality = qualityEl?.value || '';
+      sizeValueEl.textContent = 'checking…';
+
+      if (isSpotify) {
+        if (fmt === 'flac') {
+          sizeValueEl.textContent = 'lossless size resolved during download';
+          return;
+        }
+        const duration =
+          parseHumanDuration(stream.description) || parseHumanDuration(stream.title);
+        const bytes = estimateSpotifyBytes(duration, quality);
+        if (bytes > 0) {
+          const kbps = spotifyBitrateKbps(quality);
+          const auto = quality !== '128k' && quality !== '256k';
+          sizeValueEl.textContent = `≈ ${formatSize(bytes)} at ${kbps} kbps${
+            auto ? ' (auto estimate)' : ' (estimate)'
+          }`;
+        } else {
+          sizeValueEl.textContent = 'resolved by spotDL during download';
+        }
+        return;
+      }
+
+      if (isHls) {
+        const variants = stream.variants || stream.parsed?.variants || [];
+        const variant = variants.find((v) => v.url === quality) || variants[0];
+        if (!variant?.url) {
+          sizeValueEl.textContent = 'unknown until download';
+          return;
+        }
+        const bandwidth = Number(variant.averageBandwidth || variant.bandwidth || 0);
+        if (!bandwidth) {
+          sizeValueEl.textContent = 'unknown (no bitrate metadata)';
+          return;
+        }
+        sizeValueEl.textContent = 'estimating…';
+        const duration = await hlsDurationFor(variant.url, stream);
+        if (token !== sizeToken) return;
+        const bytes = estimateHlsBytes(bandwidth, duration);
+        if (!bytes) {
+          sizeValueEl.textContent = 'unknown (no duration metadata)';
+          return;
+        }
+        sizeValueEl.textContent = `≈ ${formatSize(bytes)} at ${Math.round(
+          bandwidth / 1000,
+        )} kbps (estimate)`;
+        return;
+      }
+
+      if (isYt) {
+        if (isPlaylist) {
+          sizeValueEl.textContent = 'resolved per item by yt-dlp';
+          return;
+        }
+        const detected = formatSize(stream.contentLength);
+        sizeValueEl.textContent = detected
+          ? `${detected} (detected stream)`
+          : 'resolved by yt-dlp during download';
+        return;
+      }
+
+      if (stream.kind === 'progressive' || stream.kind === 'audio') {
+        const exact = formatSize(stream.contentLength);
+        sizeValueEl.textContent = exact || 'unknown (no Content-Length)';
+        return;
+      }
+
+      sizeValueEl.textContent = 'resolved during download';
+    }
+
     if (hasQualityChoice && qualityEl) {
       populateQualities(activeFormat);
       qualityEl.addEventListener('change', () => {
@@ -669,6 +798,7 @@ function renderStreams(force = false) {
           format: formatEl?.value || activeFormat,
           quality: qualityEl.value,
         });
+        updateSize().catch(() => {});
       });
       if (qualityField) qualityField.hidden = false;
     } else {
@@ -691,6 +821,7 @@ function renderStreams(force = false) {
             populateQualities(formatEl?.value || activeFormat);
             if (qualityField) qualityField.hidden = false;
             if (controls) controls.hidden = false;
+            updateSize().catch(() => {});
           }
         })
         .catch(() => {});
@@ -718,6 +849,7 @@ function renderStreams(force = false) {
           format: activeFormat,
           quality: qualityEl?.value,
         });
+        updateSize().catch(() => {});
       });
     } else {
       if (formatField) formatField.hidden = true;
@@ -727,6 +859,8 @@ function renderStreams(force = false) {
     if (controls) {
       controls.hidden = isDash || (!hasQualityChoice && !hasFormatChoice);
     }
+
+    updateSize().catch(() => {});
 
     if (copyCmdBtn) {
       if (isYt || stream.url.startsWith('http')) {

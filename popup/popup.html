@@ -131,9 +131,10 @@
         <section class="settings-group">
           <h3>Native bridge</h3>
           <div class="bridge-row">
-            <span class="bridge-dot" id="ytdlp-dot" aria-hidden="true"></span>
-            <p>Host: <span id="ytdlp-status">checking…</span></p>
+            <span class="bridge-dot" id="ytdlp-dot"></span>
+            <p>Native host: <span id="ytdlp-status">checking…</span></p>
           </div>
+          <p class="hint" id="ytdlp-warning" hidden></p>
           <p class="hint">
             Spotify uses spotDL for metadata, cover art and YouTube matching. If YouTube is
             blocked, enable a proxy in Network or use a VPN. Private playlists need spotDL
@@ -297,6 +298,10 @@
             <select class="select format"></select>
           </label>
         </div>
+        <p class="stream-size" hidden>
+          <span class="stream-size-label">Size</span>
+          <span class="stream-size-value">checking…</span>
+        </p>
         <div class="stream-actions">
           <button type="button" class="btn btn-download">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">

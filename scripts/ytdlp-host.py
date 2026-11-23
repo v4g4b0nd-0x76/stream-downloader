@@ -81,6 +81,14 @@ def get_spotdl_version(spotdl_bin):
         cached_spotdl_version = 'ready'
     return cached_spotdl_version
 
+def resolve_download_dir(payload):
+    raw = (payload.get('outputDir') or '').strip()
+    target = os.path.abspath(os.path.expanduser(raw or '~/Downloads'))
+    if os.path.exists(target) and not os.path.isdir(target):
+        raise ValueError(f"outputDir is not a directory: {target}")
+    os.makedirs(target, exist_ok=True)
+    return target
+
 def send_message(msg):
     with send_lock:
         try:
@@ -118,6 +126,38 @@ def read_message():
 
 cached_version = None
 
+def ytdlp_config_warnings():
+    candidates = [os.path.expanduser('~/.config/yt-dlp/config')]
+    if os.name == 'nt':
+        appdata = os.environ.get('APPDATA', '')
+        if appdata:
+            candidates.insert(0, os.path.join(appdata, 'yt-dlp', 'config'))
+    for config_path in candidates:
+        if not os.path.isfile(config_path):
+            continue
+        try:
+            with open(config_path, 'r', encoding='utf-8', errors='replace') as fh:
+                lines = fh.read().splitlines()
+        except Exception:
+            continue
+        warnings = []
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            match = re.match(r'^--cookies?(?:-file)?(?:=|\s+)(.+)$', stripped)
+            if not match:
+                continue
+            cookie_path = os.path.expanduser(match.group(1).strip().strip('"\''))
+            if 'YOUR_USERNAME' in cookie_path or not os.path.isfile(cookie_path):
+                warnings.append(
+                    f'yt-dlp config {config_path} references a missing cookies file: '
+                    f'{cookie_path}. Fix that path or remove the --cookies line.'
+                )
+        return warnings
+    return []
+
+
 def handle_check():
     global cached_version
     ytdlp_bin = resolve_ytdlp()
@@ -142,6 +182,7 @@ def handle_check():
         'spotdl': bool(spotdl_bin),
         'spotdlPath': spotdl_bin or '',
         'spotdlVersion': spotdl_version or '',
+        'ytdlpWarnings': ytdlp_config_warnings(),
     }
 
 def handle_download(payload):
@@ -161,9 +202,16 @@ def handle_download(payload):
         })
         return
 
-    # Default download folder: ~/Downloads
-    download_dir = os.path.expanduser('~/Downloads')
-    os.makedirs(download_dir, exist_ok=True)
+    try:
+        download_dir = resolve_download_dir(payload)
+    except Exception as e:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': str(e),
+        })
+        return
 
     is_playlist = bool(payload.get('playlist', False))
     download_playlist = is_playlist or bool(payload.get('downloadPlaylist', False))
@@ -513,8 +561,16 @@ def handle_spotify_download(payload):
         })
         return
 
-    download_dir = os.path.expanduser('~/Downloads')
-    os.makedirs(download_dir, exist_ok=True)
+    try:
+        download_dir = resolve_download_dir(payload)
+    except Exception as e:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': str(e),
+        })
+        return
     spotify_type = spotify_type_from_url(url)
     output_template = (
         '{title} [{list-position}].{output-ext}'

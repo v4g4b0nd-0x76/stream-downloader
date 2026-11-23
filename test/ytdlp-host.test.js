@@ -158,6 +158,7 @@ exit 0
     });
     const reader = createMessageReader(proc);
 
+    const outDir = path.join(tmp, 'downloads');
     const payload = Buffer.from(
       JSON.stringify({
         action: 'download',
@@ -167,6 +168,7 @@ exit 0
         quality: '720p',
         playlist: true,
         downloadPlaylist: true,
+        outputDir: outDir,
       }),
       'utf-8',
     );
@@ -184,6 +186,9 @@ exit 0
     const outIdx = args.indexOf('-o');
     assert.ok(outIdx >= 0);
     assert.equal(args[outIdx + 1], '%(title)s [%(playlist_index)02d].%(ext)s');
+    const dirIdx = args.indexOf('-P');
+    assert.ok(dirIdx >= 0);
+    assert.equal(args[dirIdx + 1], outDir);
     assert.ok(args.some((arg) => arg.includes('height<=720')));
 
     const progress = reader.messages.filter((m) => m.type === 'progress');

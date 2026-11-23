@@ -3,8 +3,13 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Smart HLS/video downloader with SOCKS5 proxy and download options",
+  "description": "Shared media download engine with a browser extension and a Node CLI/TUI",
+  "bin": {
+    "stream-save": "bin/stream-save.js"
+  },
   "scripts": {
+    "cli": "node bin/stream-save.js",
+    "tui": "node bin/stream-save.js",
     "test": "node --test test/*.test.js",
     "test:parser": "node --test test/m3u8-parser.test.js"
   },

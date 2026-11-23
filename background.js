@@ -5,7 +5,7 @@
 import { browser } from './lib/browser.js';
 import { MSG } from './lib/messages.js';
 import { parsePlaylist } from './lib/m3u8-parser.js';
-import { downloadHls, inspectPlaylist } from './download/hls-downloader.js';
+import { downloadHls, inspectPlaylist } from './engine/hls.js';
 import { resolveAudioContainer } from './download/muxer.js';
 import { saveBlobForDownload } from './lib/save-download.js';
 import {

@@ -1,14 +1,15 @@
 # Stream Save — Browser Video Downloader
 
-Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`) playlists, lets you pick quality / format, and downloads the video **entirely in the browser** — no ffmpeg for HLS. YouTube and Spotify use an optional native helper (yt-dlp and spotDL).
+Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`) playlists, lets you pick quality / format, and downloads the video **entirely in the browser** — no ffmpeg for HLS. YouTube and Spotify use an optional native helper (yt-dlp and spotDL). The same shared engine also powers a dependency-free Node CLI/TUI.
 
-[Usage guide](docs/USAGE.md) · [Installation](INSTALL.md) · [Troubleshooting](INSTALL.md#troubleshooting)
+[Usage guide](docs/USAGE.md) · [CLI guide](docs/CLI.md) · [Engine](docs/ENGINE.md) · [Installation](INSTALL.md) · [Troubleshooting](INSTALL.md#troubleshooting)
 
 ## Features
 
 - **Scan / Reload** — scan the page without reload, or reload once to catch fresh traffic
 - **Smart detection** — HLS (`.m3u8` + heuristics), progressive MP4/WebM, DASH (detect-only), DOM/player sources
 - **Quality picker** — choose a variant from master playlists (e.g. 1080p · 5.2 Mbps)
+- **Size preview** — exact Content-Length for direct files, HLS bandwidth × duration estimates, and Spotify bitrate × duration estimates
 - **Full-video HLS** — downloads every VOD segment; live playlists are polled until `#EXT-X-ENDLIST` or a time cap
 - **Download queue + history** — popup tabs **Streams | Queue | History** (serial queue, last 50 jobs persisted)
 - **Download options** — concurrency, retries, format, filename template, live cap, save-as dialog
@@ -17,6 +18,7 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **Spotify tracks / albums / playlists / artist pages** — detects Spotify pages and downloads through the optional spotDL bridge, with Spotify cover art and tags, MP3/M4A/Opus/FLAC and per-track progress
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
+- **Shared engine + CLI/TUI** — the same engine runs in the extension and in a dependency-free terminal client
 
 ## Screenshots
 
@@ -27,6 +29,23 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 
 See the [usage guide](docs/USAGE.md) for HLS, YouTube, Spotify, queue, history, and
 settings screenshots with step-by-step instructions.
+
+## CLI / TUI
+
+The shared engine is also available from the terminal:
+
+```bash
+npm run cli -- https://cdn.example/master.m3u8
+npm run cli -- https://cdn.example/master.m3u8 --list
+npm run cli -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
+```
+
+It accepts direct HLS/progressive links, YouTube videos/playlists, and Spotify
+tracks/albums/playlists/artists, with quality/bitrate choices and a live progress
+bar. YouTube/Spotify use the same Python native bridge as the extension.
+
+- [CLI guide](docs/CLI.md) — commands, TUI flow, options, examples
+- [Engine architecture](docs/ENGINE.md) — shared API, platform adapters, web-server notes
 
 ## How downloads work (no ffmpeg)
 
@@ -146,13 +165,13 @@ npm test
 
 ```
 manifest.json          # MV3 — Chrome + Firefox
-background.js          # m3u8 detection + download orchestration
-popup/                 # UI
-docs/                  # Usage guide + screenshots
-lib/m3u8-parser.js     # Master / media playlist parser
-lib/spotify.js         # Spotify URL / bitrate / output helpers
-lib/stream-groups.js   # HLS duplicate consolidation
-download/              # Parallel fetch + safe concat muxer
+background.js          # Extension orchestration (tabs, storage, queue)
+popup/                 # Extension UI
+engine/                # Shared isomorphic engine API
+cli/ + bin/            # Dependency-free CLI/TUI
+docs/                  # Usage, CLI, engine guides + screenshots
+lib/                   # Shared pure helpers (parser, detection, Spotify, sizes)
+download/              # HLS segment fetch, AES-128, concat muxer
 scripts/               # yt-dlp/spotDL native messaging host + installer
 test/                  # Node test suite
 ```
@@ -172,7 +191,9 @@ test/                  # Node test suite
 
 ## Documentation
 
-- [Usage guide](docs/USAGE.md) — screenshots and step-by-step workflows
+- [Usage guide](docs/USAGE.md) — screenshots and step-by-step extension workflows
+- [CLI guide](docs/CLI.md) — terminal usage, options, TUI flow
+- [Engine architecture](docs/ENGINE.md) — shared API and web-server notes
 - [Installation guide](INSTALL.md)
 - [Troubleshooting](INSTALL.md#troubleshooting)
 

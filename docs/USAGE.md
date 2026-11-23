@@ -2,7 +2,8 @@
 
 Stream Save detects media sources in the current tab and downloads them from the
 popup. HLS and progressive video download in the browser. YouTube and Spotify use the
-optional native bridge (`yt-dlp` and `spotDL`).
+optional native bridge (`yt-dlp` and `spotDL`). For the terminal client, see the
+[CLI guide](CLI.md); for the shared engine API, see [ENGINE.md](ENGINE.md).
 
 - [Quick start](#quick-start)
 - [Streams](#streams)
@@ -37,6 +38,9 @@ list.
 - **Badges** describe the source: HLS Master, FMP4, TS, Live, Encrypted, YouTube
   Playlist, Spotify Playlist, Now playing, and so on.
 - **Quality / Bitrate** lists real renditions when a master playlist exposes them.
+- **Size** shows the exact file size when the server sends `Content-Length`, an HLS
+  estimate from bandwidth × duration, or a Spotify estimate from bitrate × duration.
+  Estimated values are marked.
 - **Format** picks the output container. The options depend on the source.
 - **Download** starts the job. **Copy command** copies the equivalent yt-dlp/spotDL
   command for terminal users.
@@ -134,8 +138,10 @@ press **Check connection**. The status should include `yt-dlp`, `spotDL`, and `f
    - **128 kbps** is the standard choice
    - **256 kbps** is only offered when a YouTube Music Premium cookies file is set
    - **Match source** lets spotDL choose
-5. Press **Download playlist / album / artist / track**.
-6. The **Queue** reports the current track and `X/Y` completion, then the final file
+5. The **Size** row estimates totals from the page duration and selected bitrate.
+   Tracks without a known duration show “resolved by spotDL during download”.
+6. Press **Download playlist / album / artist / track**.
+7. The **Queue** reports the current track and `X/Y` completion, then the final file
    count.
 
 Files are saved to `~/Downloads`; playlists use `<title> [N].<ext>`. Spotify tags and

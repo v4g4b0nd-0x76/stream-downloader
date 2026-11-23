@@ -29,6 +29,7 @@ for design work.
 | `--signal-strong` | `#ffca63` | `oklch(86.7% 0.134 81.9)` | Primary hover |
 | `--signal-ink` | `#191203` | `oklch(18.7% 0.031 86.9)` | Text on amber |
 | `--ok` | `#4ade80` | `oklch(80.0% 0.182 151.7)` | Listening, done |
+| `--warn` | `#f6b73c` | `oklch(81.8% 0.150 79.9)` | Missing tools, config warnings |
 | `--danger` | `#ff9b9b` | `oklch(79.2% 0.120 20.1)` | Errors |
 | `--focus` | `#ffd166` | `oklch(88.0% 0.135 86.1)` | Focus ring |
 
@@ -100,6 +101,9 @@ without replacement. Inputs, selects, buttons, and tabs all inherit it.
   radius, a 1px `--line` border, `object-fit: cover`, and no decorative overlay.
 - Spotify cards relabel the Quality field to **Bitrate** and offer MP3, M4A, Opus, and
   FLAC. The primary action becomes **Download playlist / album / artist / track**.
+- A **Size** row shows the exact `Content-Length` for direct files, or a labeled
+  estimate from HLS bandwidth × duration / Spotify bitrate × duration. The row is
+  hidden for non-downloadable sources.
 - The cover art is metadata artwork, not UI chrome. Do not apply the signal accent or
   gradient overlays to it.
 

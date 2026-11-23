@@ -1,0 +1,79 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseArgs } from '../cli/args.js';
+
+describe('CLI arguments', () => {
+  it('parses a full direct-download command', () => {
+    const opts = parseArgs([
+      'https://cdn.test/master.m3u8',
+      '--quality',
+      '720p',
+      '--format',
+      'mp4',
+      '--out',
+      './movie.mp4',
+      '--referer',
+      'https://site.test/',
+      '--concurrency',
+      '8',
+      '--retries',
+      '5',
+      '--yes',
+    ]);
+
+    assert.equal(opts.url, 'https://cdn.test/master.m3u8');
+    assert.equal(opts.quality, '720p');
+    assert.equal(opts.format, 'mp4');
+    assert.equal(opts.out, './movie.mp4');
+    assert.equal(opts.referer, 'https://site.test/');
+    assert.equal(opts.concurrency, 8);
+    assert.equal(opts.retries, 5);
+    assert.equal(opts.yes, true);
+    assert.equal(opts.interactive, false);
+  });
+
+  it('supports inline values and native options', () => {
+    const opts = parseArgs([
+      'https://open.spotify.com/playlist/abc',
+      '--quality=1080p',
+      '--format=mp3',
+      '--bitrate=256k',
+      '--cookies',
+      './cookies.txt',
+      '--user-auth',
+      '--out-dir',
+      './music',
+      '--proxy',
+      'socks5://127.0.0.1:1080',
+      '--no-tui',
+    ]);
+
+    assert.equal(opts.quality, '1080p');
+    assert.equal(opts.format, 'mp3');
+    assert.equal(opts.bitrate, '256k');
+    assert.equal(opts.cookies, './cookies.txt');
+    assert.equal(opts.userAuth, true);
+    assert.equal(opts.outDir, './music');
+    assert.equal(opts.proxy, 'socks5://127.0.0.1:1080');
+    assert.equal(opts.interactive, false);
+  });
+
+  it('tracks --playlist and --no-playlist explicitly', () => {
+    assert.equal(parseArgs(['https://youtu.be/x', '--playlist']).playlist, true);
+    assert.equal(
+      parseArgs(['https://youtu.be/x', '--no-playlist']).playlist,
+      false,
+    );
+    assert.equal(parseArgs(['https://youtu.be/x']).playlist, null);
+  });
+
+  it('rejects unknown options and missing values', () => {
+    assert.throws(() => parseArgs(['https://x.test', '--bogus']), /Unknown option/);
+    assert.throws(() => parseArgs(['https://x.test', '--quality']), /requires a value/);
+    assert.throws(
+      () => parseArgs(['https://x.test', '--concurrency', '0']),
+      /positive number/,
+    );
+  });
+});
