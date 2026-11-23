@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Stream Save — Design System</title>
+    <link rel="stylesheet" href="../../popup/popup.css" />
+    <style>
+      html,
+      body {
+        width: auto;
+        height: auto;
+        min-height: 100%;
+        overflow: auto;
+      }
+
+      .doc {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 40px 28px 72px;
+      }
+
+      .doc-head {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 24px;
+        padding-bottom: 20px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .doc-kicker {
+        margin: 0 0 6px;
+        color: var(--signal);
+        font-family: var(--mono);
+        font-size: 10px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      .doc-head h1 {
+        margin: 0;
+        font-size: 32px;
+        font-weight: 650;
+        letter-spacing: -0.03em;
+      }
+
+      .doc-head p {
+        max-width: 380px;
+        margin: 8px 0 0;
+        color: var(--ink-3);
+        font-size: 12px;
+      }
+
+      .doc-meta {
+        color: var(--ink-3);
+        font-family: var(--mono);
+        font-size: 10px;
+        line-height: 1.7;
+        text-align: right;
+        white-space: nowrap;
+      }
+
+      .doc-section {
+        margin-top: 30px;
+        padding-top: 18px;
+        border-top: 1px solid var(--line);
+      }
+
+      .doc-section > h2 {
+        margin: 0 0 14px;
+        color: var(--ink-3);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      .swatches {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+        gap: 10px;
+      }
+
+      .swatch {
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--surface);
+      }
+
+      .swatch-color {
+        height: 54px;
+      }
+
+      .swatch-label {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 9px;
+        color: var(--ink-2);
+        font-family: var(--mono);
+        font-size: 10px;
+      }
+
+      .swatch-label span:last-child {
+        color: var(--ink-3);
+      }
+
+      .type-row {
+        display: grid;
+        grid-template-columns: 130px 1fr;
+        gap: 16px;
+        align-items: baseline;
+        padding: 10px 0;
+        border-bottom: 1px solid rgba(37, 49, 60, 0.55);
+      }
+
+      .type-row:last-child {
+        border-bottom: 0;
+      }
+
+      .type-label {
+        color: var(--ink-3);
+        font-family: var(--mono);
+        font-size: 10px;
+      }
+
+      .stack {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+      }
+
+      .sample-card {
+        max-width: 380px;
+      }
+
+      .doc-footer {
+        margin-top: 40px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        color: var(--ink-3);
+        font-family: var(--mono);
+        font-size: 10px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="doc">
+      <header class="doc-head">
+        <div>
+          <p class="doc-kicker">Design system</p>
+          <h1>Stream Save</h1>
+          <p>
+            Signal desk: graphite instrument surfaces, warm amber channel accent,
+            hairline structure, and monospace data. Product register.
+          </p>
+        </div>
+        <div class="doc-meta">
+          STREAM SAVE POPUP<br />
+          DARK ONLY · 380 × 600<br />
+          PRODUCT REGISTER
+        </div>
+      </header>
+
+      <section class="doc-section">
+        <h2>Color</h2>
+        <div class="swatches">
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--bg)"></div>
+            <div class="swatch-label"><span>bg</span><span>#0d1116</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--surface)"></div>
+            <div class="swatch-label"><span>surface</span><span>#121920</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--surface-2)"></div>
+            <div class="swatch-label"><span>surface-2</span><span>#18222b</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--surface-3)"></div>
+            <div class="swatch-label"><span>surface-3</span><span>#202c37</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--line)"></div>
+            <div class="swatch-label"><span>line</span><span>#25313c</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--line-strong)"></div>
+            <div class="swatch-label"><span>line-strong</span><span>#344453</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--ink)"></div>
+            <div class="swatch-label"><span>ink</span><span>#e9eff5</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--ink-2)"></div>
+            <div class="swatch-label"><span>ink-2</span><span>#b7c5d2</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--ink-3)"></div>
+            <div class="swatch-label"><span>ink-3</span><span>#a6b8c8</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--signal)"></div>
+            <div class="swatch-label"><span>signal</span><span>#f6b73c</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--ok)"></div>
+            <div class="swatch-label"><span>ok</span><span>#4ade80</span></div>
+          </div>
+          <div class="swatch">
+            <div class="swatch-color" style="background: var(--danger)"></div>
+            <div class="swatch-label"><span>danger</span><span>#ff9b9b</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="doc-section">
+        <h2>Typography</h2>
+        <div class="type-row">
+          <span class="type-label">stream title / 16</span>
+          <span class="stream-url">Aurora — Official Feature Film</span>
+        </div>
+        <div class="type-row">
+          <span class="type-label">body / 13</span>
+          <span>Play the video, then scan the page. HLS, MP4/WebM and player sources are picked up automatically.</span>
+        </div>
+        <div class="type-row">
+          <span class="type-label">meta / 11</span>
+          <span class="stream-meta">3 qualities available · fMP4 · AES-128</span>
+        </div>
+        <div class="type-row">
+          <span class="type-label">micro label / 10</span>
+          <span class="field-label">Quality</span>
+        </div>
+        <div class="type-row">
+          <span class="type-label">mono data / 10</span>
+          <span class="stream-endpoint">https://vod.example.com/hls/master.m3u8?token=8f3a1c</span>
+        </div>
+      </section>
+
+      <section class="doc-section">
+        <h2>Buttons</h2>
+        <div class="stack">
+          <button type="button" class="btn btn-primary">Scan page</button>
+          <button type="button" class="btn btn-secondary">Reload</button>
+          <button type="button" class="btn btn-quiet">Copy command</button>
+          <button type="button" class="btn btn-secondary btn-small">Check connection</button>
+          <button type="button" class="listen-toggle" aria-pressed="true">
+            <span class="pulse" aria-hidden="true"></span>
+            <span>Listening</span>
+          </button>
+          <button type="button" class="icon-btn" aria-label="Settings">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <section class="doc-section">
+        <h2>Badges</h2>
+        <div class="stack">
+          <span class="badge badge-master">HLS Master</span>
+          <span class="badge badge-media">HLS</span>
+          <span class="badge badge-live">Live</span>
+          <span class="badge badge-encrypted">Encrypted</span>
+          <span class="badge badge-format">FMP4</span>
+        </div>
+      </section>
+
+      <section class="doc-section">
+        <h2>Stream card</h2>
+        <div class="sample-card">
+          <article class="stream-card">
+            <div class="stream-head">
+              <div class="badges">
+                <span class="badge badge-master">HLS Master</span>
+                <span class="badge badge-format">FMP4</span>
+              </div>
+              <time class="stream-time">09:36:12 AM</time>
+            </div>
+            <h2 class="stream-url">Aurora — Official Feature Film</h2>
+            <p class="stream-endpoint">https://vod.example.com/hls/master.m3u8?token=8f3a1c</p>
+            <p class="stream-meta">3 qualities available</p>
+            <div class="stream-controls">
+              <label class="field">
+                <span class="field-label">Quality</span>
+                <select class="select">
+                  <option>1080p · 5.2 Mbps</option>
+                  <option>720p · 2.8 Mbps</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Format</span>
+                <select class="select">
+                  <option>MP4 (Video)</option>
+                  <option>MP4 (Audio)</option>
+                </select>
+              </label>
+            </div>
+            <div class="stream-actions">
+              <button type="button" class="btn btn-download">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M12 3v12" stroke-linecap="round" />
+                  <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
+                  <path d="M5 21h14" stroke-linecap="round" />
+                </svg>
+                <span class="btn-label">Download</span>
+              </button>
+              <button type="button" class="btn btn-quiet btn-copy-cmd">Copy command</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="doc-section">
+        <h2>Queue row</h2>
+        <ul class="job-list sample-card">
+          <li class="job-card status-downloading">
+            <div class="job-top">
+              <span class="job-status">Downloading</span>
+              <span class="job-pct">42% · 4.2 MB/s</span>
+            </div>
+            <strong class="job-title">Aurora — Official Feature Film.mp4</strong>
+            <p class="job-time">time=00:05:12.00 / 02:04:00</p>
+            <p class="job-meta">MP4 (Video) · 128.0 MB · 4.2 MB/s</p>
+            <div class="job-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42">
+              <div class="job-progress-fill" style="width: 42%"></div>
+            </div>
+            <ol class="job-trace">
+              <li class="job-trace-line">Fetching playlist…</li>
+              <li class="job-trace-line">3 qualities available</li>
+              <li class="job-trace-line">Downloaded 612 / 1480 segments</li>
+            </ol>
+            <div class="job-actions">
+              <button type="button" class="btn btn-tiny">Cancel</button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="doc-section">
+        <h2>Settings controls</h2>
+        <div class="sample-card">
+          <label class="switch-row">
+            <span>Smart stream detection</span>
+            <input type="checkbox" checked />
+          </label>
+          <label class="switch-row">
+            <span>Route browser traffic through proxy</span>
+            <input type="checkbox" />
+          </label>
+          <label class="range-row">
+            <span>Segment concurrency <em>6</em></span>
+            <input type="range" min="1" max="16" value="6" />
+          </label>
+          <div class="setting-grid">
+            <label class="field">
+              <span class="field-label">Default format</span>
+              <select class="select">
+                <option>Auto</option>
+                <option>MP4</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Live cap (sec)</span>
+              <input class="text-input" type="number" value="3600" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <footer class="doc-footer">Stream Save · Signal desk · Product register</footer>
+    </main>
+  </body>
+</html>
