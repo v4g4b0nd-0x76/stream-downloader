@@ -46,6 +46,20 @@ npx web-ext run --source-dir .
 
 Sign and publish via [Firefox Add-on Developer Hub](https://addons.mozilla.org/developers/), or self-distribute a signed `.xpi`.
 
+## YouTube playlists (yt-dlp)
+
+YouTube downloads require the optional native host plus `yt-dlp` and `ffmpeg`:
+
+```bash
+./scripts/install-host.sh <YOUR_EXTENSION_ID>
+```
+
+Copy the extension ID from `chrome://extensions` (or use the popup's **Copy install
+cmd** button). Then reload the extension. Open a playlist page and a **YouTube
+Playlist** card appears — pick MP4 or MP3 and press **Download playlist**. Files are
+saved to `~/Downloads` as `<title> [NN].<ext>` where `NN` is the playlist position.
+The popup's gear menu shows the host status and has a **Check connection** button.
+
 ## Download options & SOCKS5 proxy
 
 Open the popup → gear icon:

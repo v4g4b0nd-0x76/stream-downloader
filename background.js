@@ -24,6 +24,10 @@ import {
   createYoutubeVariants,
 } from './lib/smart-detect.js';
 import {
+  mergeHlsStreamList,
+  consolidateHlsStreams,
+} from './lib/stream-groups.js';
+import {
   HISTORY_KEY,
   HISTORY_CAP,
   JobStatus,
@@ -112,7 +116,7 @@ async function saveAllStreams(all) {
 async function getStreamsForTab(tabId) {
   const all = await loadAllStreams();
   const list = all[String(tabId)] || [];
-  return [...list].sort((a, b) => detectionRank(b) - detectionRank(a));
+  return consolidateHlsStreams(list).sort((a, b) => detectionRank(b) - detectionRank(a));
 }
 
 function notifyStreamsUpdated(tabId) {
@@ -126,12 +130,28 @@ async function addStream(tabId, stream) {
   const key = String(tabId);
   const list = all[key] ? [...all[key]] : [];
 
-  // Consolidate YouTube streams by videoId or by URL
-  const isYt = stream.kind === 'youtube' || !!stream.videoId;
+  if (stream.kind === 'hls') {
+    const merged = mergeHlsStreamList(list, { ...stream, tabId });
+    if (!merged.changed) return;
+    all[key] = merged.list;
+    await saveAllStreams(all);
+    notifyStreamsUpdated(tabId);
+    return;
+  }
+
+  // Consolidate YouTube videos by videoId; playlists by playlistId.
+  const isPlaylist = stream.kind === 'youtube-playlist' || !!stream.playlistId;
+  const isYt = !isPlaylist && (stream.kind === 'youtube' || !!stream.videoId);
   const idx = list.findIndex((s) => {
+    if (isPlaylist) {
+      return (
+        s.kind === 'youtube-playlist' &&
+        ((stream.playlistId && s.playlistId === stream.playlistId) || s.url === stream.url)
+      );
+    }
+    if (s.kind === 'youtube-playlist') return false;
     if (stream.videoId && s.videoId && s.videoId === stream.videoId) return true;
     if (isYt && s.kind === 'youtube') {
-      if (stream.videoId && s.videoId && stream.videoId === s.videoId) return true;
       if (stream.pageUrl && s.pageUrl && stream.pageUrl === s.pageUrl) return true;
       if (s.url === stream.url) return true;
       if (stream.url && (stream.url.includes('googlevideo.com') || stream.url.includes('youtube.com'))) return true;
@@ -144,7 +164,11 @@ async function addStream(tabId, stream) {
     const prev = list[idx];
     const title = stream.title || prev.title;
     const parsed = stream.parsed || prev.parsed;
-    const variants = stream.variants || prev.variants || parsed?.variants || (isYt ? createYoutubeVariants(false) : undefined);
+    const variants =
+      stream.variants ||
+      prev.variants ||
+      parsed?.variants ||
+      (isYt || isPlaylist ? createYoutubeVariants(false) : undefined);
     const pageUrl = stream.pageUrl || prev.pageUrl;
     const primaryUrl = (prev.url && prev.url.includes('youtube.com'))
       ? prev.url
@@ -159,7 +183,15 @@ async function addStream(tabId, stream) {
       pageUrl,
       detectedAt: prev.detectedAt,
     };
-    if (isYt) {
+    if (isPlaylist) {
+      next.kind = 'youtube-playlist';
+      next.label = 'YouTube Playlist';
+      next.downloadable = true;
+      next.availableFormats = ['mp4', 'mp3'];
+      next.playlistId = stream.playlistId || prev.playlistId;
+      next.playlistTitle = stream.playlistTitle || prev.playlistTitle || title;
+      if (stream.itemCount != null) next.itemCount = stream.itemCount;
+    } else if (isYt) {
       next.kind = 'youtube';
       next.label = 'YouTube';
       next.downloadable = true;
@@ -177,13 +209,26 @@ async function addStream(tabId, stream) {
       prev.parsed?.type === next.parsed?.type &&
       prev.parsed?.encrypted === next.parsed?.encrypted &&
       (prev.parsed?.variants?.length || 0) === (next.parsed?.variants?.length || 0) &&
-      (prev.parsed?.segments?.length || 0) === (next.parsed?.segments?.length || 0);
+      (prev.parsed?.segments?.length || 0) === (next.parsed?.segments?.length || 0) &&
+      (prev.playlistId || '') === (next.playlistId || '') &&
+      (prev.itemCount || 0) === (next.itemCount || 0);
 
     if (same) return;
     list[idx] = next;
     changed = true;
   } else {
-    if (isYt) {
+    if (isPlaylist) {
+      stream.kind = 'youtube-playlist';
+      stream.label = 'YouTube Playlist';
+      stream.downloadable = true;
+      stream.availableFormats = ['mp4', 'mp3'];
+      if (!stream.variants) {
+        stream.variants = createYoutubeVariants(false);
+      }
+      if (stream.pageUrl && !stream.url.includes('youtube.com')) {
+        stream.url = stream.pageUrl;
+      }
+    } else if (isYt) {
       stream.kind = 'youtube';
       stream.label = 'YouTube';
       stream.downloadable = true;
@@ -477,6 +522,8 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
           percent: msg.percent,
           message: msg.message,
           phase: msg.phase || 'downloading',
+          itemIndex: msg.itemIndex,
+          itemCount: msg.itemCount,
         });
       } else if (msg.type === 'done') {
         finished = true;
@@ -485,8 +532,11 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
         } catch {
           // ignore
         }
+        const filenames = Array.isArray(msg.filenames) ? msg.filenames.filter(Boolean) : [];
         resolve({
-          filename: msg.filename || (format === 'mp3' ? 'audio.mp3' : 'video.mp4'),
+          filename: msg.filename || filenames[0] || (format === 'mp3' ? 'audio.mp3' : 'video.mp4'),
+          filenames,
+          fileCount: Number(msg.count) || filenames.length || 1,
           format: format || 'mp4',
           bytes: 0,
           savedViaNative: true,
@@ -516,10 +566,13 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
       proxyUrl = `${settings.proxy.scheme || 'socks5'}://${settings.proxy.host}:${settings.proxy.port || 1080}`;
     }
 
-    const allowPlaylist = !!settings.downloadPlaylist;
-    const targetUrl = allowPlaylist
-      ? (job.pageUrl || url)
-      : cleanYoutubeWatchUrl(job.pageUrl || url, false);
+    const isPlaylistJob = job.kind === 'youtube-playlist' || !!job.playlistId;
+    const allowPlaylist = isPlaylistJob || !!settings.downloadPlaylist;
+    const targetUrl = isPlaylistJob
+      ? (job.playlistUrl || job.pageUrl || url)
+      : allowPlaylist
+        ? (job.pageUrl || url)
+        : cleanYoutubeWatchUrl(job.pageUrl || url, false);
 
     port.postMessage({
       action: 'download',
@@ -529,6 +582,8 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
       quality: quality || job.selectedVariantUrl || undefined,
       proxy: proxyUrl,
       downloadPlaylist: allowPlaylist,
+      playlist: isPlaylistJob,
+      playlistId: job.playlistId || '',
     });
   });
 }
@@ -558,7 +613,8 @@ async function runJob(job) {
     const streamKind = job.kind || 'hls';
     let result;
 
-    if (streamKind === 'youtube') {
+    if (streamKind === 'youtube' || streamKind === 'youtube-playlist') {
+      const isPlaylistJob = streamKind === 'youtube-playlist';
       const ytdlpInfo = settings.useYtDlp !== false ? await checkYtDlpAvailable() : { available: false };
       if (ytdlpInfo.available) {
         result = await downloadViaYtDlp({
@@ -570,10 +626,13 @@ async function runJob(job) {
           signal,
         });
       } else {
+        const detail = ytdlpInfo?.error ? ` (${ytdlpInfo.error})` : '';
+        const extId = ytdlpInfo?.extensionId ? ` [Extension ID: ${ytdlpInfo.extensionId}]` : '';
+        if (isPlaylistJob) {
+          throw new Error(`yt-dlp native host is required to download YouTube playlists${detail}${extId}. Please ensure the native host is connected in Options.`);
+        }
         const targetUrl = job.pageUrl || job.url;
         if (targetUrl.includes('youtube.com/watch') || targetUrl.includes('youtube.com/shorts') || targetUrl.includes('youtu.be/')) {
-          const detail = ytdlpInfo?.error ? ` (${ytdlpInfo.error})` : '';
-          const extId = ytdlpInfo?.extensionId ? ` [Extension ID: ${ytdlpInfo.extensionId}]` : '';
           throw new Error(`yt-dlp native host is required to download YouTube streams${detail}${extId}. Please ensure the native host is connected in Options.`);
         }
         result = await downloadProgressive(job.url, settings, signal, {
@@ -640,14 +699,21 @@ async function runJob(job) {
       throw new Error('No segments downloaded — refusing empty HLS result');
     }
 
+    const files = Array.isArray(result.filenames) ? result.filenames.filter(Boolean) : [];
+    const fileCount =
+      Number.isFinite(result.fileCount) && result.fileCount > 0
+        ? result.fileCount
+        : files.length || 1;
+    const savedLabel = fileCount > 1 ? `${fileCount} files` : filename;
+
     let downloadId = null;
     if (result.savedViaNative) {
       downloadId = 1;
       updateJob(job.id, {
         status: JobStatus.SAVING,
         percent: 99,
-        message: 'Saved to Downloads folder',
-        filename,
+        message: fileCount > 1 ? `Saved ${fileCount} files to Downloads folder` : 'Saved to Downloads folder',
+        filename: savedLabel,
         format: result.format,
       });
     } else {
@@ -669,28 +735,31 @@ async function runJob(job) {
     const finished = updateJob(job.id, {
       status: JobStatus.DONE,
       percent: 100,
-      message: `Saved ${filename}`,
-      filename,
+      message: `Saved ${savedLabel}`,
+      filename: savedLabel,
       bytes: result.bytes,
       format: result.format,
+      fileCount,
       finishedAt: Date.now(),
       error: null,
     });
 
-    await recordHistory(finished || { ...job, status: JobStatus.DONE, filename });
+    await recordHistory(finished || { ...job, status: JobStatus.DONE, filename: savedLabel });
 
     broadcastProgress({
       phase: 'done',
       percent: 100,
-      message: `Saved ${filename}`,
-      filename,
+      message: `Saved ${savedLabel}`,
+      filename: savedLabel,
       jobId: job.id,
     });
 
     return {
       ok: true,
       jobId: job.id,
-      filename,
+      filename: savedLabel,
+      filenames: files,
+      fileCount,
       format: result.format,
       bytes: result.bytes,
       mimeType: result.mimeType,
@@ -1142,7 +1211,11 @@ async function handleMessage(message, sender) {
       const fromTab = sender?.tab?.id;
       if (fromTab == null) return { ok: true };
       for (const url of urls) {
-        await considerUrl(fromTab, url, { source: 'dom', pageTitle: message.pageTitle });
+        await considerUrl(fromTab, url, {
+          source: 'dom',
+          pageTitle: message.pageTitle,
+          pageUrl: message.pageUrl,
+        });
       }
       return { ok: true, count: urls.length };
     }
@@ -1165,6 +1238,34 @@ async function handleMessage(message, sender) {
         source: 'dom',
         title: title || 'YouTube Video',
         videoId,
+        availableFormats: ['mp4', 'mp3'],
+        variants: createYoutubeVariants(false),
+      });
+      return { ok: true };
+    }
+
+    case MSG.YOUTUBE_PLAYLIST_DETECTED: {
+      const fromTab = sender?.tab?.id ?? tabId;
+      if (fromTab == null) return { ok: true };
+      const { playlistId, title, itemCount, playlistUrl } = message;
+      if (!playlistId) return { ok: true };
+      const canonical = playlistUrl || `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`;
+      await addStream(fromTab, {
+        url: canonical,
+        pageUrl: canonical,
+        playlistUrl: canonical,
+        tabId: fromTab,
+        detectedAt: Date.now(),
+        kind: 'youtube-playlist',
+        label: 'YouTube Playlist',
+        confidence: 1.0,
+        reason: 'youtube-playlist-page',
+        downloadable: true,
+        source: 'dom',
+        title: title || 'YouTube Playlist',
+        playlistId,
+        playlistTitle: title || 'YouTube Playlist',
+        itemCount,
         availableFormats: ['mp4', 'mp3'],
         variants: createYoutubeVariants(false),
       });

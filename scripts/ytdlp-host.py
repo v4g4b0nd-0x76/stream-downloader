@@ -50,6 +50,12 @@ def find_executable(name):
             return c
     return None
 
+def resolve_ytdlp():
+    override = os.environ.get("YTDLP_BIN", "").strip()
+    if override and os.path.isfile(override) and os.access(override, os.X_OK):
+        return override
+    return find_executable('yt-dlp') or find_executable('youtube-dl')
+
 def send_message(msg):
     with send_lock:
         try:
@@ -89,7 +95,7 @@ cached_version = None
 
 def handle_check():
     global cached_version
-    ytdlp_bin = find_executable('yt-dlp') or find_executable('youtube-dl')
+    ytdlp_bin = resolve_ytdlp()
     ffmpeg_bin = find_executable('ffmpeg')
     if ytdlp_bin and cached_version is None:
         try:
@@ -115,7 +121,7 @@ def handle_download(payload):
     quality = (payload.get('quality') or '').strip()
     proxy = (payload.get('proxy') or '').strip()
 
-    ytdlp_bin = find_executable('yt-dlp') or find_executable('youtube-dl')
+    ytdlp_bin = resolve_ytdlp()
     if not ytdlp_bin:
         send_message({
             'type': 'error',
@@ -129,9 +135,30 @@ def handle_download(payload):
     download_dir = os.path.expanduser('~/Downloads')
     os.makedirs(download_dir, exist_ok=True)
 
-    cmd = [ytdlp_bin, '--newline', '--no-colors', '--force-overwrites', '-P', download_dir, '-o', '%(title)s.%(ext)s']
+    is_playlist = bool(payload.get('playlist', False))
+    download_playlist = is_playlist or bool(payload.get('downloadPlaylist', False))
+    if download_playlist and not is_playlist:
+        try:
+            from urllib.parse import urlparse, parse_qs
+            is_playlist = bool(parse_qs(urlparse(url).query).get('list'))
+        except Exception:
+            is_playlist = False
+    output_template = (
+        '%(title)s [%(playlist_index)02d].%(ext)s'
+        if is_playlist
+        else '%(title)s.%(ext)s'
+    )
+    cmd = [
+        ytdlp_bin,
+        '--newline',
+        '--no-colors',
+        '--force-overwrites',
+        '-P',
+        download_dir,
+        '-o',
+        output_template,
+    ]
 
-    download_playlist = bool(payload.get('downloadPlaylist', False))
     if not download_playlist:
         cmd.append('--no-playlist')
         if 'youtube.com' in url or 'youtu.be' in url:
@@ -189,9 +216,35 @@ def handle_download(payload):
 
         dest_filename = ""
         output_lines = []
-        progress_re = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+~?(\S+)(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?')
+        final_files = []
+        item_candidates = []
+        item_index = 0
+        item_count = 0
+        item_title = ''
+
+        progress_re = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+~?\s*(\S+)(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?')
         dest_re = re.compile(r'(?:Destination:\s+|Merging formats into\s+["\']?|Correcting container in\s+["\']?)(.+?)(?:["\']?$|\s*\()')
         already_re = re.compile(r'\[download\]\s+(.+)\s+has already been downloaded')
+        item_re = re.compile(r'\[download\]\s+Downloading item\s+(\d+)\s+of\s+(\d+)')
+        info_re = re.compile(r'\[info\]\s+(.+?):\s+Downloading \d+ format')
+
+        def is_temp_filename(name):
+            return bool(re.search(r'\.f\d+\.', name))
+
+        def flush_item():
+            if not item_candidates:
+                return
+            finals = [n for n in item_candidates if not is_temp_filename(n)]
+            chosen = finals[-1] if finals else item_candidates[-1]
+            if chosen and chosen not in final_files:
+                final_files.append(chosen)
+            item_candidates.clear()
+
+        def item_progress_percent(pct):
+            if item_count > 0:
+                overall = ((max(item_index, 1) - 1) + (pct / 100.0)) / item_count * 100.0
+                return round(min(99.0, overall), 1)
+            return round(pct, 1)
 
         for line in proc.stdout:
             line_str = line.strip()
@@ -199,17 +252,47 @@ def handle_download(payload):
                 continue
             output_lines.append(line_str)
 
+            m_item = item_re.search(line_str)
+            if m_item:
+                flush_item()
+                item_index = int(m_item.group(1))
+                item_count = int(m_item.group(2))
+                item_title = ''
+                send_message({
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'percent': round(((item_index - 1) / item_count) * 100.0, 1) if item_count else 0,
+                    'message': f"Downloading item {item_index} of {item_count}…",
+                    'phase': 'downloading',
+                    'itemIndex': item_index,
+                    'itemCount': item_count,
+                })
+                continue
+
+            m_info = info_re.search(line_str)
+            if m_info:
+                item_title = m_info.group(1).strip()
+
             # Check if line is destination filepath from --print or direct path
             if (line_str.startswith(download_dir) or os.path.isabs(line_str)) and os.path.isfile(line_str):
-                dest_filename = os.path.basename(line_str)
+                name = os.path.basename(line_str)
+                dest_filename = name
+                if name not in item_candidates:
+                    item_candidates.append(name)
 
             # Check destination filename
             m_dest = dest_re.search(line_str)
             if m_dest:
-                dest_filename = os.path.basename(m_dest.group(1).strip().strip('"\''))
+                name = os.path.basename(m_dest.group(1).strip().strip('"\''))
+                dest_filename = name
+                if name not in item_candidates:
+                    item_candidates.append(name)
             m_already = already_re.search(line_str)
             if m_already:
-                dest_filename = os.path.basename(m_already.group(1).strip().strip('"\''))
+                name = os.path.basename(m_already.group(1).strip().strip('"\''))
+                dest_filename = name
+                if name not in item_candidates:
+                    item_candidates.append(name)
 
             # Check progress
             m_prog = progress_re.search(line_str)
@@ -218,35 +301,46 @@ def handle_download(payload):
                 size_str = m_prog.group(2) or ''
                 speed_str = m_prog.group(3) or ''
                 eta_str = m_prog.group(4) or ''
-                msg_parts = [f"Downloaded {pct:.1f}%"]
+                msg_parts = []
+                if item_count:
+                    msg_parts.append(f"Item {item_index}/{item_count}")
+                msg_parts.append(f"{pct:.1f}%")
                 if size_str: msg_parts.append(f"of {size_str}")
                 if speed_str: msg_parts.append(f"at {speed_str}")
                 if eta_str: msg_parts.append(f"ETA {eta_str}")
+                if item_title: msg_parts.append(f"· {item_title}")
 
                 send_message({
                     'type': 'progress',
                     'jobId': job_id,
-                    'percent': pct,
+                    'percent': item_progress_percent(pct),
                     'message': " ".join(msg_parts),
                     'phase': 'downloading',
+                    'itemIndex': item_index or None,
+                    'itemCount': item_count or None,
                 })
             elif '[ExtractAudio]' in line_str or '[ffmpeg]' in line_str:
                 send_message({
                     'type': 'progress',
                     'jobId': job_id,
-                    'percent': 98,
+                    'percent': round(min(99.0, (item_index / item_count) * 100.0), 1) if item_count else 98,
                     'message': 'Converting audio with ffmpeg…',
                     'phase': 'saving',
+                    'itemIndex': item_index or None,
+                    'itemCount': item_count or None,
                 })
             elif '[Merger]' in line_str:
                 send_message({
                     'type': 'progress',
                     'jobId': job_id,
-                    'percent': 98,
+                    'percent': round(min(99.0, (item_index / item_count) * 100.0), 1) if item_count else 98,
                     'message': 'Merging video and audio…',
                     'phase': 'saving',
+                    'itemIndex': item_index or None,
+                    'itemCount': item_count or None,
                 })
 
+        flush_item()
         proc.wait()
         ret = proc.returncode
 
@@ -254,7 +348,9 @@ def handle_download(payload):
             active_processes.pop(job_id, None)
 
         if ret == 0:
-            final_name = dest_filename or ('audio.mp3' if is_audio else 'video.mp4')
+            if not final_files and dest_filename:
+                final_files.append(dest_filename)
+            final_name = final_files[-1] if final_files else ('audio.mp3' if is_audio else 'video.mp4')
             final_path = os.path.join(download_dir, final_name)
             if not os.path.isfile(final_path):
                 alt_ext = 'mp3' if is_audio else 'mp4'
@@ -263,12 +359,19 @@ def handle_download(payload):
                 if os.path.isfile(candidate):
                     final_name = f"{base_stem}.{alt_ext}"
                     final_path = candidate
+                    if final_files:
+                        final_files[-1] = final_name
+                    else:
+                        final_files.append(final_name)
 
             send_message({
                 'type': 'done',
                 'jobId': job_id,
                 'ok': True,
                 'filename': final_name,
+                'filenames': final_files,
+                'count': len(final_files),
+                'isPlaylist': is_playlist,
                 'path': final_path,
             })
         else:

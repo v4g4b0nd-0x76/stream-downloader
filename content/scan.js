@@ -10,6 +10,7 @@
   /** @type {Set<string>} */
   const seen = new Set();
   let lastReportedVideoId = '';
+  let lastReportedPlaylistId = '';
 
   function checkYouTubePage() {
     if (!location.hostname.includes('youtube.com')) return;
@@ -44,6 +45,44 @@
         })
         .catch(() => {});
     }
+  }
+
+  function checkYouTubePlaylistPage() {
+    if (!location.hostname.includes('youtube.com')) return;
+    let playlistId = '';
+    try {
+      const u = new URL(location.href);
+      playlistId = u.searchParams.get('list') || '';
+    } catch {
+      // ignore
+    }
+    if (!playlistId || playlistId === lastReportedPlaylistId) return;
+    lastReportedPlaylistId = playlistId;
+
+    const title = (
+      document.querySelector('ytd-playlist-header-renderer h1')?.textContent?.trim() ||
+      document.querySelector('ytd-playlist-header-renderer #title')?.textContent?.trim() ||
+      document.querySelector('h1.ytd-playlist-header-renderer')?.textContent?.trim() ||
+      document.querySelector('ytd-watch-metadata h1')?.textContent?.trim() ||
+      document.title?.replace(/ - YouTube$/i, '') ||
+      'YouTube Playlist'
+    ).trim();
+
+    const itemCount =
+      document.querySelectorAll('ytd-playlist-video-renderer').length ||
+      document.querySelectorAll('ytd-playlist-panel-video-renderer').length ||
+      0;
+
+    api.runtime
+      .sendMessage({
+        type: 'youtubePlaylistDetected',
+        playlistId,
+        title,
+        itemCount: itemCount || undefined,
+        pageUrl: location.href,
+        playlistUrl: `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`,
+      })
+      .catch(() => {});
   }
 
   function collect() {
@@ -97,6 +136,7 @@
     }
 
     checkYouTubePage();
+    checkYouTubePlaylistPage();
 
     if (fresh.length) {
       const pageTitle = (
@@ -106,7 +146,12 @@
         ''
       ).trim();
       api.runtime
-        .sendMessage({ type: 'domMediaFound', urls: fresh, pageTitle })
+        .sendMessage({
+          type: 'domMediaFound',
+          urls: fresh,
+          pageTitle,
+          pageUrl: location.href,
+        })
         .catch(() => {});
     }
   }

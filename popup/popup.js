@@ -39,6 +39,9 @@ const els = {
   clear: el('btn-clear'),
   optionsBtn: el('btn-options'),
   optionsPanel: el('options-panel'),
+  optionsClose: el('btn-options-close'),
+  emptyScan: el('btn-empty-scan'),
+  emptyReload: el('btn-empty-reload'),
   saveOptions: el('btn-save-options'),
   testProxy: el('btn-test-proxy'),
   recheckYtDlp: el('btn-recheck-ytdlp'),
@@ -67,6 +70,7 @@ const els = {
   ytdlp: el('opt-ytdlp'),
   playlist: el('opt-playlist'),
   ytdlpStatus: el('ytdlp-status'),
+  ytdlpDot: el('ytdlp-dot'),
   proxyEnabled: el('opt-proxy-enabled'),
   proxyScheme: el('opt-proxy-scheme'),
   proxyHost: el('opt-proxy-host'),
@@ -225,6 +229,7 @@ function switchTab(name) {
   if (els.clear) {
     els.clear.hidden = name !== 'streams';
   }
+  if (el('main')) el('main').scrollTop = 0;
 }
 
 function variantOptions(streamOrParsed) {
@@ -245,24 +250,40 @@ function variantOptions(streamOrParsed) {
   return [{ value: '', label: 'Single quality' }];
 }
 
+function hasYoutubePlaylistParam(url) {
+  try {
+    const u = new URL(url);
+    const isYoutube = u.hostname.includes('youtube.com') || u.hostname.includes('youtu.be');
+    return isYoutube && !!u.searchParams.get('list');
+  } catch {
+    return false;
+  }
+}
+
 function buildYtDlpCommand(stream, format = 'mp4', quality = '', allowPlaylist = false) {
-  let targetUrl = stream.pageUrl || stream.url;
-  if (!allowPlaylist) {
+  const isPlaylist = stream.kind === 'youtube-playlist' || !!stream.playlistId;
+  const usePlaylist = allowPlaylist || isPlaylist;
+  let targetUrl = stream.playlistUrl || stream.pageUrl || stream.url;
+  if (!usePlaylist) {
     targetUrl = cleanYoutubeWatchUrl(targetUrl, false);
   }
-  const playlistFlag = allowPlaylist ? '--yes-playlist' : '--no-playlist';
+  const playlistFlag = usePlaylist ? '--yes-playlist' : '--no-playlist';
+  const useIndexSuffix = isPlaylist || (usePlaylist && hasYoutubePlaylistParam(targetUrl));
+  const outputFlag = useIndexSuffix
+    ? ' -o "%(title)s [%(playlist_index)02d].%(ext)s"'
+    : '';
   const isAudio = format === 'mp3' || format === 'm4a';
   if (isAudio) {
-    return `yt-dlp ${playlistFlag} -x --audio-format ${format || 'mp3'} "${targetUrl}"`;
+    return `yt-dlp ${playlistFlag}${outputFlag} -x --audio-format ${format || 'mp3'} "${targetUrl}"`;
   }
   let height = null;
   if (quality && /^\d+p?$/i.test(quality)) {
     height = parseInt(quality, 10);
   }
   if (height) {
-    return `yt-dlp ${playlistFlag} -f "bestvideo[height<=${height}]+bestaudio/best[height<=${height}]/best" --merge-output-format mp4 "${targetUrl}"`;
+    return `yt-dlp ${playlistFlag}${outputFlag} -f "bestvideo[height<=${height}]+bestaudio/best[height<=${height}]/best" --merge-output-format mp4 "${targetUrl}"`;
   }
-  return `yt-dlp ${playlistFlag} -f "bestvideo+bestaudio/best" --merge-output-format mp4 "${targetUrl}"`;
+  return `yt-dlp ${playlistFlag}${outputFlag} -f "bestvideo+bestaudio/best" --merge-output-format mp4 "${targetUrl}"`;
 }
 
 async function refreshYtDlpStatus() {
@@ -275,17 +296,20 @@ async function refreshYtDlpStatus() {
       const ff = info.ffmpeg ? ' · ffmpeg ready' : '';
       setText(els.ytdlpStatus, `Connected${ver}${ff}`);
       els.ytdlpStatus.style.color = 'var(--ok)';
+      if (els.ytdlpDot) els.ytdlpDot.style.background = 'var(--ok)';
       els.ytdlpStatus.title = `Path: ${info.path || info.ytdlp || ''}`;
     } else {
       const extId = browser?.runtime?.id ? ` [ID: ${browser.runtime.id}]` : '';
       const errReason = info?.error ? `: ${info.error}` : '';
       setText(els.ytdlpStatus, `Not connected${errReason}${extId}`);
       els.ytdlpStatus.style.color = 'var(--warn)';
+      if (els.ytdlpDot) els.ytdlpDot.style.background = 'var(--danger)';
       els.ytdlpStatus.title = info?.error || 'Run ./scripts/install-host.sh to install native messaging bridge';
     }
   } catch (err) {
     setText(els.ytdlpStatus, `Host error: ${err?.message || err}`);
     els.ytdlpStatus.style.color = 'var(--danger)';
+    if (els.ytdlpDot) els.ytdlpDot.style.background = 'var(--danger)';
   }
 }
 
@@ -315,7 +339,7 @@ function getAvailableFormats(stream) {
     return stream.availableFormats;
   }
   if (stream.kind === 'audio') return ['m4a', 'mp3'];
-  if (stream.kind === 'youtube') return ['mp4', 'mp3'];
+  if (stream.kind === 'youtube' || stream.kind === 'youtube-playlist') return ['mp4', 'mp3'];
   if (stream.kind === 'progressive') {
     return /\.webm/i.test(stream.url) ? ['webm', 'm4a', 'mp3'] : ['mp4', 'm4a', 'mp3'];
   }
@@ -331,7 +355,12 @@ function buildBadges(stream) {
   const badges = [];
   const kind = stream.kind || (stream.parsed ? 'hls' : 'unknown');
 
-  if (kind === 'youtube') {
+  if (kind === 'youtube-playlist') {
+    badges.push({ text: 'YouTube Playlist', cls: 'badge-master' });
+    if (stream.itemCount) {
+      badges.push({ text: `${stream.itemCount} videos`, cls: 'badge-format' });
+    }
+  } else if (kind === 'youtube') {
     badges.push({ text: 'YouTube', cls: 'badge-live' });
     if (stream.label && !stream.label.toLowerCase().includes('youtube')) {
       badges.push({ text: stream.label, cls: 'badge-media' });
@@ -379,6 +408,10 @@ function buildBadges(stream) {
 
 function metaLine(stream) {
   const parsed = stream.parsed;
+  if (stream.kind === 'youtube-playlist') {
+    const count = stream.itemCount ? `${stream.itemCount} videos` : 'All playlist videos';
+    return `${count} · saves as “Title [NN].mp4 / .mp3” · yt-dlp`;
+  }
   if (stream.kind === 'progressive') {
     return (
       [formatSize(stream.contentLength), stream.contentType, stream.reason]
@@ -411,6 +444,8 @@ function streamsFingerprint(streams) {
         s.parsed?.supportsAes128,
         s.parsed?.variants?.length || 0,
         s.parsed?.segments?.length || 0,
+        s.playlistId || '',
+        s.itemCount || 0,
         s.downloadable,
       ].join(':'),
     )
@@ -472,13 +507,19 @@ function renderStreams(force = false) {
       urlEl.textContent = stream.title || truncateUrl(stream.url);
       urlEl.title = stream.title ? `${stream.title} (${stream.url})` : stream.url;
     }
+    const endpointEl = $('.stream-endpoint', node);
+    if (endpointEl) {
+      endpointEl.textContent = truncateUrl(stream.url, 96);
+      endpointEl.title = stream.url;
+    }
     if (timeEl) {
       timeEl.textContent = formatTime(stream.detectedAt);
       if (stream.detectedAt) timeEl.dateTime = new Date(stream.detectedAt).toISOString();
     }
     setText(metaEl, metaLine(stream));
 
-    const isYt = stream.kind === 'youtube';
+    const isPlaylist = stream.kind === 'youtube-playlist';
+    const isYt = stream.kind === 'youtube' || isPlaylist;
     const isHls = stream.kind === 'hls' || !!stream.parsed || (stream.url && stream.url.includes('.m3u8'));
     const isDash = stream.kind === 'dash';
     const aesOk =
@@ -497,6 +538,8 @@ function renderStreams(force = false) {
     const qualityField = $('.field-quality', node);
     const formatField = $('.field-format', node);
     const copyCmdBtn = $('.btn-copy-cmd', node);
+    const downloadLabel = $('.btn-label', node);
+    if (downloadLabel && isPlaylist) downloadLabel.textContent = 'Download playlist';
 
     let activeFormat = resolveInitialFormat({
       stream,
@@ -605,7 +648,7 @@ function renderStreams(force = false) {
             stream,
             formatEl?.value || activeFormat,
             qualityEl?.value,
-            !!settings?.downloadPlaylist,
+            isPlaylist || !!settings?.downloadPlaylist,
           );
           try {
             await navigator.clipboard.writeText(cmd);
@@ -692,8 +735,7 @@ function renderJobCard(job, { showCancel = false } = {}) {
       ? formatJobMediaTime(job.mediaSeconds, job.mediaDuration)
       : '');
   const metaBits = [
-    statusLabel(job.status),
-    timeLabel,
+    job.format ? formatDisplayName(job.format) : null,
     formatSize(job.bytes),
     speed,
     job.error,
@@ -703,9 +745,10 @@ function renderJobCard(job, { showCancel = false } = {}) {
 
   li.innerHTML = `
     <div class="job-top">
-      <strong class="job-title"></strong>
+      <span class="job-status"></span>
       <span class="job-pct"></span>
     </div>
+    <strong class="job-title"></strong>
     <p class="job-time"></p>
     <p class="job-meta"></p>
     <div class="job-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
@@ -715,6 +758,7 @@ function renderJobCard(job, { showCancel = false } = {}) {
     <div class="job-actions"></div>
   `;
 
+  setText($('.job-status', li), statusLabel(job.status));
   setText($('.job-title', li), title);
   const titleEl = $('.job-title', li);
   if (titleEl) titleEl.title = job.url || title;
@@ -762,7 +806,7 @@ function renderJobCard(job, { showCancel = false } = {}) {
         item.className = 'job-trace-line';
         // Older steps more faded; newest brightest (still dim overall)
         const age = visible.length <= 1 ? 1 : i / (visible.length - 1);
-        item.style.opacity = String(0.28 + age * 0.42);
+        item.style.opacity = String(0.72 + age * 0.28);
         item.textContent = line;
         traceEl.appendChild(item);
       });
@@ -870,13 +914,24 @@ async function enqueueDownload(stream, { selectedVariantUrl, format, errorEl, do
       format,
       kind: stream.kind || (stream.parsed ? 'hls' : 'hls'),
       title: stream.title || undefined,
+      playlistId: stream.playlistId || undefined,
     });
 
     const interpreted = interpretDownloadResponse(result);
 
     if (interpreted.kind === 'queued') {
-      showToast('Added to Queue — downloading full video…');
-      setStatus('Download queued — open the Queue tab for progress', 'is-scanning');
+      const isPlaylist = stream.kind === 'youtube-playlist';
+      showToast(
+        isPlaylist
+          ? 'Playlist queued — downloading all items…'
+          : 'Added to Queue — downloading full video…',
+      );
+      setStatus(
+        isPlaylist
+          ? 'Playlist queued — open the Queue tab for item progress'
+          : 'Download queued — open the Queue tab for progress',
+        'is-scanning',
+      );
       switchTab('queue');
       if (result.queue) {
         queueJobs = result.queue;
@@ -963,7 +1018,7 @@ function readOptionsForm() {
 }
 
 function updateFooter(s) {
-  const bits = ['No ffmpeg · local only'];
+  const bits = ['Local processing'];
   if (s?.proxy?.enabled) {
     bits.push(`Proxy ${s.proxy.scheme}://${s.proxy.host}:${s.proxy.port}`);
   }
@@ -1013,6 +1068,7 @@ function updateWatchButton() {
 
 async function onScanOnly() {
   setDisabled(els.scan, true);
+  setDisabled(els.emptyScan, true);
   setStatus('Scanning page for streams…', 'is-scanning');
   try {
     await send(MSG.START_WATCHING);
@@ -1029,11 +1085,13 @@ async function onScanOnly() {
     showToast(msg, true);
   } finally {
     setDisabled(els.scan, false);
+    setDisabled(els.emptyScan, false);
   }
 }
 
 async function onReloadScan() {
   setDisabled(els.refresh, true);
+  setDisabled(els.emptyReload, true);
   setStatus('Reloading page once, then scanning…', 'is-scanning');
   streamsByUrl.clear();
   lastRenderKey = '';
@@ -1053,6 +1111,7 @@ async function onReloadScan() {
       if (streamsByUrl.size > 0 || tries >= 12) {
         clearInterval(wait);
         setDisabled(els.refresh, false);
+        setDisabled(els.emptyReload, false);
         if (streamsByUrl.size === 0) {
           setStatus('No streams yet — play the video, then Scan again');
         }
@@ -1060,6 +1119,7 @@ async function onReloadScan() {
     }, 1000);
   } catch (err) {
     setDisabled(els.refresh, false);
+    setDisabled(els.emptyReload, false);
     const msg = err instanceof Error ? err.message : String(err);
     setStatus(msg, 'is-error');
     showToast(msg, true);
@@ -1091,15 +1151,25 @@ async function clearList() {
   setStatus('List cleared — still listening');
 }
 
-function toggleOptions() {
+function setOptionsOpen(open) {
   if (!els.optionsPanel || !els.optionsBtn) return;
-  const open = els.optionsPanel.hidden;
   els.optionsPanel.hidden = !open;
   els.optionsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  els.optionsBtn.setAttribute('aria-label', open ? 'Close settings' : 'Open settings');
+  els.optionsBtn.title = open ? 'Close settings' : 'Settings';
   document.body.classList.toggle('options-open', open);
   if (open) {
+    els.optionsPanel.scrollTop = 0;
     refreshYtDlpStatus().catch(() => {});
+    requestAnimationFrame(() => els.optionsClose?.focus());
+  } else {
+    requestAnimationFrame(() => els.optionsBtn?.focus());
   }
+}
+
+function toggleOptions() {
+  if (!els.optionsPanel) return;
+  setOptionsOpen(els.optionsPanel.hidden);
 }
 
 async function saveOptions() {
@@ -1146,9 +1216,12 @@ async function testProxy() {
 // --- Event wiring (null-safe) ---
 on(els.scan, 'click', () => onScanOnly().catch((e) => showToast(String(e), true)));
 on(els.refresh, 'click', () => onReloadScan().catch((e) => showToast(String(e), true)));
+on(els.emptyScan, 'click', () => onScanOnly().catch((e) => showToast(String(e), true)));
+on(els.emptyReload, 'click', () => onReloadScan().catch((e) => showToast(String(e), true)));
 on(els.watch, 'click', () => toggleWatch());
 on(els.clear, 'click', () => clearList().catch((e) => showToast(String(e), true)));
 on(els.optionsBtn, 'click', toggleOptions);
+on(els.optionsClose, 'click', () => setOptionsOpen(false));
 on(els.saveOptions, 'click', () => saveOptions());
 on(els.testProxy, 'click', () => testProxy());
 on(els.recheckYtDlp, 'click', async () => {

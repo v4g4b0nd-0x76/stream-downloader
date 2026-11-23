@@ -7,194 +7,245 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <div class="shell">
-      <header class="hero">
-        <div class="hero-glow" aria-hidden="true"></div>
+    <div class="app">
+      <header class="topbar">
         <div class="brand">
-          <div class="logo" aria-hidden="true">
-            <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
-              <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#g)" />
-              <path d="M12 10.5v11l9-5.5-9-5.5z" fill="#041016" />
-              <path d="M21 19.5v3h3v-1.2l2.2 1.2v-3l-2.2 1.2V19.5H21z" fill="#041016" opacity=".85" />
-              <defs>
-                <linearGradient id="g" x1="4" y1="4" x2="28" y2="28">
-                  <stop stop-color="#5EEAD4" />
-                  <stop offset="1" stop-color="#22D3EE" />
-                </linearGradient>
-              </defs>
-            </svg>
+          <div class="brand-signal" aria-hidden="true">
+            <span></span><span></span><span></span><span></span>
           </div>
-          <div class="brand-text">
-            <h1>Stream Save</h1>
-            <p class="tagline">Smart detect · quality · download locally</p>
+          <div class="brand-copy">
+            <span class="brand-name">Stream Save</span>
+            <span class="brand-sub">media capture</span>
           </div>
-          <button type="button" id="btn-options" class="btn-icon-only" aria-expanded="false" aria-controls="options-panel" title="Download options &amp; proxy">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4" stroke-linecap="round" />
-            </svg>
-          </button>
         </div>
-
-        <div class="toolbar">
-          <button type="button" id="btn-scan" class="btn btn-primary" aria-label="Scan for streams without reloading">
-            Scan
-          </button>
-          <button type="button" id="btn-refresh" class="btn btn-ghost" aria-label="Reload page and scan" title="Reloads the tab once">
-            Reload
-          </button>
-          <button type="button" id="btn-watch" class="btn btn-ghost" aria-pressed="true" title="Listen for media network activity">
-            <span class="pulse" id="watch-pulse" aria-hidden="true"></span>
-            <span id="watch-label">Listening</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          id="btn-options"
+          class="icon-btn"
+          aria-expanded="false"
+          aria-controls="options-panel"
+          aria-label="Open settings"
+          title="Settings"
+        >
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4" stroke-linecap="round" />
+          </svg>
+        </button>
       </header>
 
-      <section class="options-panel" id="options-panel" hidden>
-        <h2 class="options-title">Download options</h2>
-        <div class="options-grid">
-          <label class="field">
-            <span>Concurrency <em id="concurrency-val">6</em></span>
+      <div class="command-bar">
+        <button type="button" id="btn-scan" class="btn btn-primary" aria-label="Scan for media without reloading">
+          Scan page
+        </button>
+        <button type="button" id="btn-refresh" class="btn btn-secondary" aria-label="Reload page and scan" title="Reloads the tab once">
+          Reload
+        </button>
+        <button type="button" id="btn-watch" class="listen-toggle" aria-pressed="true" title="Listen for media network activity">
+          <span class="pulse" id="watch-pulse" aria-hidden="true"></span>
+          <span id="watch-label">Listening</span>
+        </button>
+      </div>
+
+      <div class="status-bar" id="status-bar" aria-live="polite">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Watching this tab for media…</span>
+      </div>
+
+      <section class="settings-view" id="options-panel" hidden>
+        <div class="settings-head">
+          <div>
+            <h2>Settings</h2>
+            <p>Downloads, detection, yt-dlp and network.</p>
+          </div>
+          <button type="button" id="btn-options-close" class="icon-btn" aria-label="Close settings" title="Close settings">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <section class="settings-group">
+          <h3>Download</h3>
+          <label class="range-row">
+            <span>Segment concurrency <em id="concurrency-val">6</em></span>
             <input type="range" id="opt-concurrency" min="1" max="16" value="6" />
           </label>
-          <label class="field">
+          <label class="range-row">
             <span>Parallel jobs <em id="parallel-val">2</em></span>
             <input type="range" id="opt-parallel" min="1" max="8" value="2" />
           </label>
-          <label class="field">
+          <label class="range-row">
             <span>Retries <em id="retries-val">3</em></span>
             <input type="range" id="opt-retries" min="0" max="8" value="3" />
           </label>
+          <div class="setting-grid">
+            <label class="field">
+              <span class="field-label">Default format</span>
+              <select id="opt-format" class="select">
+                <option value="auto">Auto</option>
+                <option value="mp4">MP4</option>
+                <option value="mp3">MP3</option>
+                <option value="ts">MPEG-TS</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Live cap (sec)</span>
+              <input type="number" id="opt-max-live" class="text-input" value="3600" min="30" max="86400" />
+            </label>
+          </div>
           <label class="field">
-            <span>Default format</span>
-            <select id="opt-format" class="select">
-              <option value="auto">Auto</option>
-              <option value="mp4">MP4</option>
-              <option value="mp3">MP3</option>
-              <option value="ts">MPEG-TS</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Live cap (sec)</span>
-            <input type="number" id="opt-max-live" class="text-input" value="3600" min="30" max="86400" />
-          </label>
-          <label class="field field-wide">
-            <span>Filename template</span>
+            <span class="field-label">Filename template</span>
             <input type="text" id="opt-filename" class="text-input" placeholder="{title}" spellcheck="false" />
           </label>
-        </div>
-        <div class="checks">
-          <label class="check"><input type="checkbox" id="opt-save-as" checked /> Ask where to save</label>
-          <label class="check"><input type="checkbox" id="opt-highest" checked /> Prefer highest quality</label>
-          <label class="check"><input type="checkbox" id="opt-smart" checked /> Smart video detection</label>
-          <label class="check"><input type="checkbox" id="opt-dom" checked /> Scan page DOM / players</label>
-          <label class="check"><input type="checkbox" id="opt-ytdlp" checked /> Use yt-dlp if installed</label>
-          <label class="check"><input type="checkbox" id="opt-playlist" /> Allow downloading full YouTube playlists / mixes</label>
-        </div>
-        <div class="ytdlp-box">
-          <p class="hint" id="ytdlp-status-hint">yt-dlp: <span id="ytdlp-status">checking…</span></p>
-          <div class="options-actions ytdlp-actions">
-            <button type="button" id="btn-recheck-ytdlp" class="btn btn-ghost btn-compact">Check connection</button>
-            <button type="button" id="btn-copy-install-cmd" class="btn btn-ghost btn-compact" title="Copy terminal command to register native host">Copy install cmd</button>
+          <label class="switch-row">
+            <span>Ask where to save</span>
+            <input type="checkbox" id="opt-save-as" checked />
+          </label>
+          <label class="switch-row">
+            <span>Prefer highest quality</span>
+            <input type="checkbox" id="opt-highest" checked />
+          </label>
+        </section>
+
+        <section class="settings-group">
+          <h3>Detection</h3>
+          <label class="switch-row">
+            <span>Smart stream detection</span>
+            <input type="checkbox" id="opt-smart" checked />
+          </label>
+          <label class="switch-row">
+            <span>Scan page DOM and players</span>
+            <input type="checkbox" id="opt-dom" checked />
+          </label>
+          <label class="switch-row">
+            <span>Use yt-dlp when available</span>
+            <input type="checkbox" id="opt-ytdlp" checked />
+          </label>
+          <label class="switch-row">
+            <span>Allow full playlists from single-video cards</span>
+            <input type="checkbox" id="opt-playlist" />
+          </label>
+        </section>
+
+        <section class="settings-group">
+          <h3>yt-dlp bridge</h3>
+          <div class="bridge-row">
+            <span class="bridge-dot" id="ytdlp-dot" aria-hidden="true"></span>
+            <p>Native host: <span id="ytdlp-status">checking…</span></p>
           </div>
-        </div>
+          <div class="settings-actions">
+            <button type="button" id="btn-recheck-ytdlp" class="btn btn-secondary btn-small">Check connection</button>
+            <button type="button" id="btn-copy-install-cmd" class="btn btn-quiet btn-small" title="Copy terminal command to register the native host">
+              Copy install command
+            </button>
+          </div>
+        </section>
 
-        <h2 class="options-title proxy-title">SOCKS5 / proxy</h2>
-        <p class="hint">Routes browser traffic while enabled. Turn off when done.</p>
-        <label class="check"><input type="checkbox" id="opt-proxy-enabled" /> Enable proxy</label>
-        <div class="options-grid proxy-grid">
-          <label class="field">
-            <span>Scheme</span>
-            <select id="opt-proxy-scheme" class="select">
-              <option value="socks5">SOCKS5</option>
-              <option value="socks4">SOCKS4</option>
-              <option value="http">HTTP</option>
-              <option value="https">HTTPS</option>
-            </select>
+        <section class="settings-group">
+          <h3>Network</h3>
+          <label class="switch-row">
+            <span>Route browser traffic through proxy</span>
+            <input type="checkbox" id="opt-proxy-enabled" />
           </label>
-          <label class="field">
-            <span>Host</span>
-            <input type="text" id="opt-proxy-host" class="text-input" value="127.0.0.1" spellcheck="false" />
+          <div class="setting-grid">
+            <label class="field">
+              <span class="field-label">Scheme</span>
+              <select id="opt-proxy-scheme" class="select">
+                <option value="socks5">SOCKS5</option>
+                <option value="socks4">SOCKS4</option>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Host</span>
+              <input type="text" id="opt-proxy-host" class="text-input" value="127.0.0.1" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span class="field-label">Port</span>
+              <input type="number" id="opt-proxy-port" class="text-input" value="1080" min="1" max="65535" />
+            </label>
+            <label class="field">
+              <span class="field-label">Username</span>
+              <input type="text" id="opt-proxy-user" class="text-input" autocomplete="off" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span class="field-label">Password</span>
+              <input type="password" id="opt-proxy-pass" class="text-input" autocomplete="off" />
+            </label>
+            <label class="field field-wide">
+              <span class="field-label">Bypass list</span>
+              <input type="text" id="opt-proxy-bypass" class="text-input" value="localhost, 127.0.0.1, &lt;local&gt;" spellcheck="false" />
+            </label>
+          </div>
+          <label class="switch-row">
+            <span>Resolve DNS through proxy</span>
+            <input type="checkbox" id="opt-proxy-dns" checked />
           </label>
-          <label class="field">
-            <span>Port</span>
-            <input type="number" id="opt-proxy-port" class="text-input" value="1080" min="1" max="65535" />
-          </label>
-          <label class="field">
-            <span>Username</span>
-            <input type="text" id="opt-proxy-user" class="text-input" autocomplete="off" spellcheck="false" />
-          </label>
-          <label class="field">
-            <span>Password</span>
-            <input type="password" id="opt-proxy-pass" class="text-input" autocomplete="off" />
-          </label>
-          <label class="field field-wide">
-            <span>Bypass list</span>
-            <input type="text" id="opt-proxy-bypass" class="text-input" value="localhost, 127.0.0.1, &lt;local&gt;" spellcheck="false" />
-          </label>
-        </div>
-        <label class="check"><input type="checkbox" id="opt-proxy-dns" checked /> Proxy DNS (SOCKS5)</label>
-        <div class="options-actions">
-          <button type="button" id="btn-save-options" class="btn btn-primary btn-compact">Save options</button>
-          <button type="button" id="btn-test-proxy" class="btn btn-ghost btn-compact">Test proxy IP</button>
-        </div>
-        <p class="options-status" id="options-status" hidden></p>
-      </section>
+        </section>
 
-      <section class="status-bar" id="status-bar" aria-live="polite">
-        <span class="status-dot" id="status-dot"></span>
-        <span id="status-text">Watching this tab for video streams…</span>
+        <div class="settings-footer">
+          <button type="button" id="btn-save-options" class="btn btn-primary">Save settings</button>
+          <button type="button" id="btn-test-proxy" class="btn btn-secondary">Test proxy IP</button>
+          <p class="options-status" id="options-status" hidden></p>
+        </div>
       </section>
 
       <nav class="tabs" role="tablist" aria-label="Popup sections">
-        <button type="button" class="tab is-active" role="tab" id="tab-streams" aria-selected="true" data-tab="streams">Streams</button>
-        <button type="button" class="tab" role="tab" id="tab-queue" aria-selected="false" data-tab="queue">Queue <span class="tab-count" id="queue-count" hidden>0</span></button>
-        <button type="button" class="tab" role="tab" id="tab-history" aria-selected="false" data-tab="history">History</button>
+        <button type="button" class="tab is-active" role="tab" id="tab-streams" aria-selected="true" data-tab="streams">
+          Streams
+        </button>
+        <button type="button" class="tab" role="tab" id="tab-queue" aria-selected="false" data-tab="queue">
+          Queue <span class="tab-count" id="queue-count" hidden>0</span>
+        </button>
+        <button type="button" class="tab" role="tab" id="tab-history" aria-selected="false" data-tab="history">
+          History
+        </button>
       </nav>
 
       <main class="main" id="main">
         <div class="tab-panel" id="panel-streams" role="tabpanel" data-panel="streams">
           <div class="empty" id="empty-state">
-            <div class="empty-art" aria-hidden="true">
-              <div class="wave w1"></div>
-              <div class="wave w2"></div>
-              <div class="wave w3"></div>
+            <div class="empty-signal" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
             </div>
-            <h2>No streams yet</h2>
-            <p>
-              Play a video, then hit <strong>Scan</strong> (or <strong>Reload</strong> once).
-              Smart detection catches HLS, MP4/WebM, and player DOM sources.
-            </p>
+            <h2>No signal yet</h2>
+            <p>Play the video, then scan the page. HLS, MP4/WebM and player sources are picked up automatically.</p>
+            <div class="empty-actions">
+              <button type="button" id="btn-empty-scan" class="btn btn-secondary">Scan page</button>
+              <button type="button" id="btn-empty-reload" class="btn btn-quiet">Reload once</button>
+            </div>
           </div>
           <ul class="stream-list" id="stream-list" hidden></ul>
         </div>
 
         <div class="tab-panel" id="panel-queue" role="tabpanel" data-panel="queue" hidden>
           <div class="panel-actions">
-            <button type="button" id="btn-clear-completed" class="linkish" disabled>Clear completed</button>
+            <button type="button" id="btn-clear-completed" class="link-btn" disabled>Clear completed</button>
           </div>
           <div class="empty" id="queue-empty">
-            <h2>Queue empty</h2>
-            <p>Downloads appear here. Parallel jobs run simultaneously.</p>
+            <h2>Queue is clear</h2>
+            <p>Active and queued downloads appear here with live progress.</p>
           </div>
           <ul class="job-list" id="queue-list" hidden></ul>
         </div>
 
         <div class="tab-panel" id="panel-history" role="tabpanel" data-panel="history" hidden>
           <div class="panel-actions">
-            <button type="button" id="btn-clear-history" class="linkish" disabled>Clear history</button>
+            <button type="button" id="btn-clear-history" class="link-btn" disabled>Clear history</button>
           </div>
           <div class="empty" id="history-empty">
-            <h2>No history yet</h2>
-            <p>Finished and failed downloads are kept locally (last 50).</p>
+            <h2>Nothing saved yet</h2>
+            <p>Finished and failed downloads are kept locally for the last 50 jobs.</p>
           </div>
           <ul class="job-list" id="history-list" hidden></ul>
         </div>
       </main>
 
       <footer class="footer">
-        <button type="button" id="btn-clear" class="linkish" disabled>Clear list</button>
-        <span class="footer-note" id="footer-note">No ffmpeg · local only</span>
+        <button type="button" id="btn-clear" class="link-btn" disabled>Clear list</button>
+        <span class="footer-note" id="footer-note">Local only</span>
       </footer>
     </div>
 
@@ -202,19 +253,20 @@
 
     <template id="stream-template">
       <li class="stream-card">
-        <div class="stream-top">
+        <div class="stream-head">
           <div class="badges"></div>
           <time class="stream-time"></time>
         </div>
-        <p class="stream-url" title=""></p>
-        <div class="stream-meta"></div>
+        <h2 class="stream-url" title=""></h2>
+        <p class="stream-endpoint"></p>
+        <p class="stream-meta"></p>
         <div class="stream-controls">
           <label class="field field-quality">
-            <span>Quality</span>
+            <span class="field-label">Quality</span>
             <select class="select quality"></select>
           </label>
           <label class="field field-format">
-            <span>Format</span>
+            <span class="field-label">Format</span>
             <select class="select format"></select>
           </label>
         </div>
@@ -225,10 +277,10 @@
               <path d="M7 11l5 5 5-5" stroke-linecap="round" stroke-linejoin="round" />
               <path d="M5 21h14" stroke-linecap="round" />
             </svg>
-            Download
+            <span class="btn-label">Download</span>
           </button>
-          <button type="button" class="btn btn-ghost btn-copy-cmd" title="Copy yt-dlp command to clipboard" hidden>
-            Copy cmd
+          <button type="button" class="btn btn-quiet btn-copy-cmd" title="Copy yt-dlp command to clipboard" hidden>
+            Copy command
           </button>
         </div>
         <p class="stream-error" hidden></p>

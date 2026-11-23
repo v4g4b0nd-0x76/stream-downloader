@@ -1,6 +1,6 @@
 # Stream Save — Browser Video Downloader
 
-Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`) playlists, lets you pick quality / format, and downloads the video **entirely in the browser** — no ffmpeg, no native helpers.
+Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`) playlists, lets you pick quality / format, and downloads the video **entirely in the browser** — no ffmpeg for HLS. YouTube videos and playlists use an optional yt-dlp native helper.
 
 ## Features
 
@@ -10,6 +10,8 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **Full-video HLS** — downloads every VOD segment; live playlists are polled until `#EXT-X-ENDLIST` or a time cap
 - **Download queue + history** — popup tabs **Streams | Queue | History** (serial queue, last 50 jobs persisted)
 - **Download options** — concurrency, retries, format, filename template, live cap, save-as dialog
+- **YouTube video** — downloads video or audio through the optional yt-dlp native host
+- **YouTube playlists** — detects playlist pages (and watch pages carrying a `list` param) and downloads every item as MP4 video or MP3 audio, saved as `<title> [NN].<ext>`
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
 
@@ -21,6 +23,25 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 | **MPEG-TS** (`.ts`) | `.ts` | Concatenate segments (plays in VLC, mpv, etc.) |
 
 This is the most portable approach: zero native dependencies, works on every OS, and avoids shipping a heavy transmuxer. **AES-128** HLS is decrypted in-browser with Web Crypto (same model as ffmpeg). `SAMPLE-AES` / DRM are not supported. Live playlists without `#EXT-X-ENDLIST` download the currently available snapshot only.
+
+## YouTube videos & playlists (yt-dlp)
+
+HLS and progressive downloads stay fully in-browser. YouTube needs the optional
+**yt-dlp native host** (yt-dlp and ffmpeg must be installed):
+
+1. Open the popup → gear → **Copy install cmd**, or run:
+   ```bash
+   ./scripts/install-host.sh <YOUR_EXTENSION_ID>
+   ```
+2. Click **Check connection** — it should show the yt-dlp version.
+3. Open a YouTube playlist (or a watch page with `&list=…`). A **YouTube Playlist**
+   card appears with format **MP4 (video)** / **MP3 (audio)** and quality options.
+4. Press **Download playlist**. Items are saved to `~/Downloads` as
+   `<title> [NN].<ext>` (for example `My Song [03].mp3`), with per-item progress
+   on the Queue tab.
+
+The global *Allow downloading full YouTube playlists / mixes* option still applies
+to single-video cards that carry a playlist parameter.
 
 ## Install — Chrome / Edge / Brave / Chromium
 
@@ -73,6 +94,7 @@ background.js          # m3u8 detection + download orchestration
 popup/                 # UI
 lib/m3u8-parser.js     # Master / media playlist parser
 download/              # Parallel fetch + safe concat muxer
+scripts/               # yt-dlp native messaging host + installer
 test/                  # Node test suite
 ```
 
@@ -86,6 +108,7 @@ test/                  # Node test suite
 | `tabs` / `scripting` | Refresh tab + DOM scan |
 | `storage` | Settings + detected streams |
 | `downloads` | Save the assembled file |
+| `nativeMessaging` | Talk to the optional yt-dlp host for YouTube videos/playlists |
 | `host_permissions: <all_urls>` | Fetch playlists and segments from CDNs |
 
 ## Privacy

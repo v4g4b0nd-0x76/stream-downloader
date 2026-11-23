@@ -7,6 +7,8 @@ import {
   cleanMediaUrl,
   parseYoutubePlaybackUrl,
   extractYoutubeVideoId,
+  extractYoutubePlaylistId,
+  canonicalYoutubePlaylistUrl,
   cleanYoutubeWatchUrl,
   createYoutubeVariants,
 } from '../lib/smart-detect.js';
@@ -135,6 +137,26 @@ describe('smart detection', () => {
       '',
     );
     assert.equal(extractYoutubeVideoId('https://example.com/other'), '');
+  });
+
+  it('extracts and canonicalizes YouTube playlist IDs', () => {
+    assert.equal(
+      extractYoutubePlaylistId('https://www.youtube.com/playlist?list=PL123456789'),
+      'PL123456789',
+    );
+    assert.equal(
+      extractYoutubePlaylistId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123456789&index=4'),
+      'PL123456789',
+    );
+    assert.equal(extractYoutubePlaylistId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), '');
+    assert.equal(extractYoutubePlaylistId('https://example.com/playlist?list=PL123'), '');
+    assert.equal(extractYoutubePlaylistId(''), '');
+
+    assert.equal(
+      canonicalYoutubePlaylistUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123456789&index=4'),
+      'https://www.youtube.com/playlist?list=PL123456789',
+    );
+    assert.equal(canonicalYoutubePlaylistUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), '');
   });
 
   it('generates YouTube quality variants for video and audio-only', () => {
