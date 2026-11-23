@@ -395,6 +395,8 @@ Inspecting:
   --list                 Print source/quality table and exit
   --json                 Print the source descriptor as JSON
   --download             Download after --list/--json instead of exiting
+  --telegram             Send a YouTube page link to @MegaSaverBot
+                         instead of downloading locally
 
 Choices:
   -q, --quality <id|#|label>   Quality by 1-based index, id, or label
@@ -420,6 +422,7 @@ Examples:
   npm run cli -- https://cdn.example/master.m3u8
   stream-save https://cdn.example/master.m3u8 --quality 720p --format mp4 -o ./movie.mp4 -y
   stream-save https://www.youtube.com/watch?v=... -q 1080p -f mp4 --out-dir ~/Downloads -y
+  stream-save https://www.youtube.com/watch?v=... --telegram
   stream-save https://open.spotify.com/playlist/... -f mp3 -b 128k --out-dir ~/Downloads -y
   stream-save https://cdn.example/master.m3u8 --list
   stream-save https://cdn.example/master.m3u8 --json

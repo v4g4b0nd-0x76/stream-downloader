@@ -12,6 +12,7 @@ export function parseArgs(argv = []) {
     list: false,
     json: false,
     download: false,
+    telegram: false,
     yes: false,
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     quality: '',
@@ -62,6 +63,9 @@ export function parseArgs(argv = []) {
         break;
       case '--download':
         opts.download = true;
+        break;
+      case '--telegram':
+        opts.telegram = true;
         break;
       case '-y':
       case '--yes':
@@ -132,6 +136,9 @@ export function parseArgs(argv = []) {
   opts.url = positional[0] || '';
   if (positional.length > 1) {
     throw new Error('Only one URL can be downloaded at a time');
+  }
+  if (opts.telegram && opts.download) {
+    throw new Error('Choose either --download or --telegram, not both');
   }
   return opts;
 }

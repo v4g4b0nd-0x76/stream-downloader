@@ -68,6 +68,26 @@ describe('CLI arguments', () => {
     assert.equal(parseArgs(['https://youtu.be/x']).playlist, null);
   });
 
+  it('parses the Telegram handoff and rejects a download conflict', () => {
+    const opts = parseArgs([
+      'https://www.youtube.com/watch?v=abc',
+      '--telegram',
+      '--list',
+    ]);
+    assert.equal(opts.telegram, true);
+    assert.equal(opts.list, true);
+    assert.equal(opts.download, false);
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://www.youtube.com/watch?v=abc',
+          '--telegram',
+          '--download',
+        ]),
+      /either --download or --telegram/,
+    );
+  });
+
   it('rejects unknown options and missing values', () => {
     assert.throws(() => parseArgs(['https://x.test', '--bogus']), /Unknown option/);
     assert.throws(() => parseArgs(['https://x.test', '--quality']), /requires a value/);

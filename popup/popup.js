@@ -17,6 +17,7 @@ import {
   spotifyBitrateKbps,
   estimateSpotifyBytes,
 } from '../lib/size.js';
+import { canShareToTelegram, telegramDeepLink } from '../lib/telegram.js';
 import {
   createDefaultChoices,
   resolveInitialFormat,
@@ -542,6 +543,7 @@ function streamsFingerprint(streams) {
     .map((s) =>
       [
         s.url,
+        s.pageUrl || '',
         s.kind,
         s.label,
         s.parsed?.type,
@@ -672,6 +674,33 @@ function renderStreams(force = false) {
       } else {
         coverEl.hidden = true;
         coverImg.removeAttribute('src');
+      }
+    }
+
+    const telegramBtn = $('.stream-telegram', node);
+    if (telegramBtn) {
+      const canTelegram = canShareToTelegram(stream);
+      telegramBtn.hidden = !canTelegram;
+      if (canTelegram) {
+        telegramBtn.addEventListener('click', async () => {
+          const target = stream.pageUrl;
+          const deepLink = telegramDeepLink(target);
+          try {
+            await navigator.clipboard.writeText(target);
+          } catch {
+            // Clipboard is a convenience; the deep link still opens.
+          }
+          if (!deepLink) return;
+          try {
+            if (browser?.tabs?.create) {
+              await browser.tabs.create({ url: deepLink });
+            } else {
+              window.open(deepLink, '_blank', 'noopener');
+            }
+          } catch {
+            window.open(deepLink, '_blank', 'noopener');
+          }
+        });
       }
     }
 

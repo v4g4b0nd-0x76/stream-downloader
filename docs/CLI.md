@@ -87,6 +87,39 @@ Download to ./HLS stream.ts? [Y/n] y
 The final path is written to stdout; the UI and progress go to stderr, so
 output can be piped safely.
 
+## Send to Telegram
+
+For YouTube videos and playlists, the TUI asks where the result should go:
+
+```text
+Action
+  1. Download locally
+  2. Send to @MegaSaverBot  no local save
+Select [1]: 2
+
+→ Telegram handoff
+  YouTube video
+  Link copied to clipboard.
+  Press send in the @MegaSaverBot chat. No file is saved locally.
+```
+
+Non-interactive:
+
+```bash
+stream-save https://www.youtube.com/watch?v=... --telegram
+```
+
+The CLI copies the page link, opens [@MegaSaverBot](https://t.me/MegaSaverBot),
+and prints the deep link. Telegram does not send the draft automatically: press
+send if the chat is prefilled, otherwise paste the copied link and send. The bot
+downloads server-side and delivers the file in Telegram, so nothing is saved
+locally.
+
+Only YouTube video/playlist links are offered by the CLI handoff. MegaSaverBot
+supports YouTube, Instagram, TikTok and Pinterest; Spotify and direct HLS/media
+URLs are rejected. Fully automatic delivery would need your own Telegram
+bot/server, because a terminal client cannot message a third-party bot as you.
+
 ## Non-interactive downloads
 
 ```bash
@@ -104,6 +137,9 @@ stream-save https://www.youtube.com/watch?v=... \
 # YouTube playlist
 stream-save https://www.youtube.com/playlist?list=... \
   --quality 720p --format mp4 --out-dir ~/Downloads --yes
+
+# Send a YouTube page to @MegaSaverBot instead of saving locally
+stream-save https://www.youtube.com/watch?v=... --telegram
 
 # Spotify playlist/album/artist/track
 stream-save https://open.spotify.com/playlist/... \
@@ -130,6 +166,7 @@ Options:
 | `--no-tui` | Do not prompt; use flags/defaults |
 | `--list` / `--json` | Inspect only |
 | `--download` | Download after `--list`/`--json` |
+| `--telegram` | Send a YouTube page link to @MegaSaverBot instead of downloading |
 
 For YouTube/Spotify, the native tools choose filenames from the title. `--out`
 contributes its containing directory; use `--out-dir` to be explicit.
@@ -160,8 +197,9 @@ path=$(stream-save https://cdn.example/master.m3u8 \
 echo "saved to $path"
 ```
 
-Use `--json` for a machine-readable source descriptor, or `--json --download`
-for a machine-readable result. Progress and warnings stay on stderr.
+Use `--json` for a machine-readable source descriptor, `--json --download` for a
+download result, or `--json --telegram` for the Telegram handoff result. Progress
+and warnings stay on stderr.
 
 ## Limitations
 
@@ -171,6 +209,8 @@ for a machine-readable result. Progress and warnings stay on stderr.
 - DRM/SAMPLE-AES streams are rejected.
 - YouTube/Spotify downloads require their native tools; the CLI does not bundle
   yt-dlp, ffmpeg, or spotDL.
+- The Telegram handoff is manual and YouTube-only; direct HLS/media and Spotify
+  URLs are rejected. No local file is produced for a Telegram handoff.
 
 ## Troubleshooting
 

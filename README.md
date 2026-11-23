@@ -16,6 +16,7 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **YouTube video** — downloads video or audio through the optional yt-dlp native host
 - **YouTube playlists** — detects playlist pages (and watch pages carrying a `list` param) and downloads every item as MP4 video or MP3 audio, saved as `<title> [NN].<ext>`
 - **Spotify tracks / albums / playlists / artist pages** — detects Spotify pages and downloads through the optional spotDL bridge, with Spotify cover art and tags, MP3/M4A/Opus/FLAC and per-track progress
+- **Telegram handoff** — copy a page link and open @MegaSaverBot; the bot downloads server-side and sends the file in Telegram, with no local save
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
 - **Shared engine + CLI/TUI** — the same engine runs in the extension and in a dependency-free terminal client
@@ -38,11 +39,16 @@ The shared engine is also available from the terminal:
 npm run cli -- https://cdn.example/master.m3u8
 npm run cli -- https://cdn.example/master.m3u8 --list
 npm run cli -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
+npm run cli -- https://www.youtube.com/watch?v=... --telegram
 ```
 
 It accepts direct HLS/progressive links, YouTube videos/playlists, and Spotify
 tracks/albums/playlists/artists, with quality/bitrate choices and a live progress
 bar. YouTube/Spotify use the same Python native bridge as the extension.
+
+For YouTube, `--telegram` hands the page link to @MegaSaverBot instead of
+downloading locally; the bot delivers the file in Telegram. The interactive TUI
+offers the same choice before it asks for quality/format.
 
 - [CLI guide](docs/CLI.md) — commands, TUI flow, options, examples
 - [Engine architecture](docs/ENGINE.md) — shared API, platform adapters, web-server notes
@@ -117,6 +123,26 @@ Notes:
 - spotDL resolves metadata and matches audio on YouTube. Respect Spotify's and
   YouTube's terms and copyright law. This bridge is optional and intended for
   personal use.
+
+## Telegram handoff (optional)
+
+<p>
+  <img src="docs/screenshots/telegram.png" alt="Paper-plane Telegram handoff button in the source card header" width="360">
+</p>
+
+Each source card has a paper-plane button. It copies the page link and opens
+[@MegaSaverBot](https://t.me/MegaSaverBot). Press send if your Telegram client
+prefills the chat; otherwise paste the copied link and send. The bot downloads
+the video on its servers and sends the file in Telegram, so the extension does
+not save it locally.
+
+- MegaSaverBot supports YouTube, Instagram, TikTok, and Pinterest. Spotify is not
+  supported.
+- Telegram never sends the draft automatically. The page link is also copied to
+  your clipboard, so paste and send if the draft is empty.
+- The link goes to a third-party bot. Privacy and file-size limits are the bot’s.
+- Fully automatic delivery would require your own Telegram bot/server. The
+  extension cannot send messages as your account to a third-party bot.
 
 ## Install — Chrome / Edge / Brave / Chromium
 

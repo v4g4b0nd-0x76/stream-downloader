@@ -196,6 +196,23 @@ native process to YouTube. Test the proxy in the browser first, then retry.
 - spotDL matches audio on YouTube. Respect Spotify's and YouTube's terms and copyright
   law. This bridge is optional and intended for personal use.
 
+## Send to Telegram
+
+<img src="screenshots/telegram.png" alt="Paper-plane Telegram handoff button in the source card header" width="380">
+
+The paper-plane button on a source card copies the page link and opens
+[@MegaSaverBot](https://t.me/MegaSaverBot). Press send if the chat is prefilled;
+otherwise paste the copied link and send. The bot downloads server-side and delivers
+the file in Telegram, so nothing is saved on this machine.
+
+- The button is hidden for Spotify sources. MegaSaverBot supports YouTube, Instagram,
+  TikTok, and Pinterest.
+- Telegram never sends the draft automatically. The page link is copied to your
+  clipboard, so paste and send if the draft is empty.
+- The link goes to a third-party bot. Privacy and file-size limits are the bot's.
+- Fully automatic delivery would need your own Telegram bot/server. The extension
+  cannot send messages as your Telegram account to another bot.
+
 ## Settings
 
 <img src="screenshots/settings.png" alt="Native bridge settings with yt-dlp, spotDL, cookies, and private playlist auth" width="380">

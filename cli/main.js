@@ -30,7 +30,9 @@ import {
   formatDuration,
 } from '../engine/format.js';
 import { estimateHlsBytes } from '../lib/size.js';
+import { canHandoffSource, telegramDeepLink } from '../lib/telegram.js';
 import { parseArgs } from './args.js';
+import { copyToClipboard, openExternal } from './telegram.js';
 import {
   createPrompter,
   ProgressBar,
@@ -40,6 +42,7 @@ import {
   printResult,
   printHelp,
   paint,
+  sourceHeading,
 } from './tui.js';
 
 const FORMAT_LABELS = {
@@ -552,6 +555,54 @@ async function runNative(options) {
   return result;
 }
 
+/**
+ * Copy a YouTube page URL and open @MegaSaverBot for a manual Telegram handoff.
+ * The bot downloads server-side; no local file is produced.
+ * @param {object} source
+ * @param {ReturnType<typeof parseArgs>} opts
+ */
+async function runTelegramHandoff(source, opts) {
+  if (!canHandoffSource(source)) {
+    throw new Error(
+      'The Telegram handoff only supports YouTube video and playlist links. ' +
+        'MegaSaverBot does not handle Spotify or direct HLS/media URLs.',
+    );
+  }
+
+  const link = source.url;
+  const deepLink = telegramDeepLink(link);
+  if (!deepLink) throw new Error('Could not build a Telegram link for this source');
+
+  const copied = copyToClipboard(link);
+  const opened = openExternal(deepLink);
+
+  if (opts.json) {
+    printResult(
+      {
+        ok: true,
+        kind: 'telegram',
+        bot: 'MegaSaverBot',
+        link,
+        deepLink,
+        copied,
+        opened,
+      },
+      true,
+    );
+    return;
+  }
+
+  process.stderr.write(`\n${paint('amber', '→')} Telegram handoff\n`);
+  process.stderr.write(`  ${sourceHeading(source)}\n`);
+  if (copied) process.stderr.write('  Link copied to clipboard.\n');
+  else process.stderr.write(`  Link: ${link}\n`);
+  process.stderr.write(
+    '  Press send in the @MegaSaverBot chat. No file is saved locally.\n',
+  );
+  if (!opened) process.stderr.write(`  Open: ${deepLink}\n`);
+  process.stdout.write(`${deepLink}\n`);
+}
+
 export async function main(argv = process.argv.slice(2)) {
   let opts;
   try {
@@ -588,19 +639,42 @@ export async function main(argv = process.argv.slice(2)) {
 
     const source = await inspectSource(opts.url, { fetchImpl, headers });
 
-    if (opts.json && !opts.download) {
+    if (opts.json && !opts.download && !opts.telegram) {
       printSourceJson(source, true);
       return 0;
     }
     if (opts.list) {
       printSourceJson(source, false);
-      if (!opts.download) return 0;
+      if (!opts.download && !opts.telegram) return 0;
     }
     if (!opts.list && !opts.json) {
       printHeader(source);
     }
 
     const canPrompt = opts.interactive && !opts.list && !opts.json;
+    let action = opts.telegram ? 'telegram' : 'download';
+
+    if (!opts.telegram && !opts.download && canPrompt && canHandoffSource(source)) {
+      const picked = await prompter.select({
+        title: 'Action',
+        options: [
+          { id: 'download', label: 'Download locally' },
+          {
+            id: 'telegram',
+            label: 'Send to @MegaSaverBot',
+            detail: 'no local save',
+          },
+        ],
+        defaultIndex: 0,
+      });
+      action = picked.id;
+    }
+
+    if (action === 'telegram') {
+      await runTelegramHandoff(source, opts);
+      return 0;
+    }
+
     let choice;
 
     if (source.kind === 'spotify') {
