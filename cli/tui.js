@@ -406,13 +406,18 @@ export function printHelp() {
   const text = `
 ${paint('amber', 'Stream Save')} ${paint('dim', 'CLI / TUI')}
 
-Interactive runs open the full-screen TUI (press ? inside for key bindings);
---no-tui keeps the classic prompt flow. Multiple URLs or --queue download in
-parallel with per-item directories and optional scheduling.
+Interactive runs open the full-screen TUI (press ? for keys, / for commands);
+--cli uses the classic prompt CLI, --no-tui runs without prompts. Multiple
+URLs or --queue download in parallel with per-item directories and scheduling.
 
 Usage:
   stream-save [urls...] [options]
   npm run cli -- [urls...] [options]
+
+Interface:
+  --tui                  Full-screen TUI (default when interactive)
+  --cli                  Classic prompt CLI (no full-screen app)
+  --no-tui               Never prompt; use flags/defaults only
 
 Inspecting:
   --list                 Print source/quality table and exit
@@ -440,7 +445,6 @@ Download:
   --referer <url>              Referer header for direct HLS/media requests
   --proxy <url>                Proxy for YouTube/Spotify native downloads
   -y, --yes                    Skip confirmation prompts
-  --no-tui                     Never prompt; use defaults/flags
   -h, --help                   Show this help
 
 Queues and scheduling:

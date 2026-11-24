@@ -406,7 +406,7 @@ exit 1
       fakeYtDlp,
       `#!/bin/sh
 printf '%s\\n' "$@" > "$YTDLP_ARGS_FILE"
-echo "[download] Destination: /tmp/Downloads/My Video - 00-00-12 - Intro.mp4"
+echo "[download] Destination: /tmp/Downloads/Intro.mp4"
 echo "[download] 100% of 1.00MiB at 1.00MiB/s ETA 00:00"
 exit 0
 `,
@@ -431,7 +431,7 @@ exit 0
         format: 'mp4',
         quality: '1080p',
         title: 'My Video',
-        chapterTitle: 'Intro',
+        chapterTitle: 'Intro (1999)',
         sectionStart: 12,
         sectionEnd: 83,
         chapterIndex: 0,
@@ -451,10 +451,10 @@ exit 0
     assert.ok(args.includes('--download-sections'));
     assert.equal(args[args.indexOf('--download-sections') + 1], '*00:00:12-00:01:23');
     assert.ok(args.includes('-o'));
-    assert.equal(args[args.indexOf('-o') + 1], 'My Video - 00-00-12 - Intro.%(ext)s');
+    assert.equal(args[args.indexOf('-o') + 1], 'Intro.%(ext)s');
     assert.ok(args.includes(outDir));
     assert.ok(args.includes('https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
-    assert.equal(done.filename, 'My Video - 00-00-12 - Intro.mp4');
+    assert.equal(done.filename, 'Intro.mp4');
   });
 
   it('returns YouTube metadata and chapters for CLI chapter selection', async () => {

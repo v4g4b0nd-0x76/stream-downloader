@@ -26,6 +26,7 @@ import {
   prepareQueue,
 } from './queue.js';
 import { parseWhen, formatStamp, formatUntil } from './schedule.js';
+import { buildPaletteResults } from './palette.js';
 import {
   Screen,
   boxLines,
@@ -49,6 +50,8 @@ const STATUS_ICONS = {
 };
 
 const KEYBINDINGS = [
+  '/          command palette: audio, video, best, 720, start, …',
+  'Space      start the selected item (same as d)',
   'a          add a link to the queue',
   'd / Enter  download the selected item (arm it now)',
   'D          download every item now',
@@ -59,9 +62,12 @@ const KEYBINDINGS = [
   'o          edit the item output directory',
   'c          load YouTube chapters for the item',
   't          send a YouTube link to @MegaSaverBot',
+  'y          copy the item link to the clipboard',
   'x          remove the item from the queue',
   'r          retry a failed item',
   'p          pause / resume the queue dispatcher',
+  'gg / G     jump to the first / last item',
+  'Ctrl+d/u   page down / up in the focused list',
   'Tab        move focus: queue → format → quality → chapters',
   '↑ / ↓, j/k move in the focused list · Enter applies',
   '?          this help',
@@ -155,8 +161,9 @@ function progressText(progress) {
  * One queue row.
  * @param {object} item
  * @param {number} width
+ * @param {boolean} [selected] highlight the label of the selected row
  */
-export function describeItem(item, width = 100) {
+export function describeItem(item, width = 100, selected = false) {
   const icon = STATUS_ICONS[item.status] || '○';
   const tone =
     item.status === 'done'
@@ -167,7 +174,9 @@ export function describeItem(item, width = 100) {
           ? 'amber'
           : 'dim';
   const slug = path.basename(item.outDir || `item-${item.id + 1}`);
-  let main = `${String(item.id + 1).padStart(2, '0')} ${paint(tone, icon)} ${slug}`;
+  let main = `${String(item.id + 1).padStart(2, '0')} ${paint(tone, icon)} ${
+    selected ? paint('amber', slug) : slug
+  }`;
   if (item.chapter) main += ` · ⧗ ${item.chapter.title}`;
   const choice = choiceLabel(item);
   if (choice) main += ` · ${paint('dim', choice)}`;
@@ -508,6 +517,131 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     requestRender();
   }
 
+  function openPalette() {
+    overlay = { type: 'palette', value: '', sel: 0 };
+    requestRender();
+  }
+
+  function setQualityByNumber(digits) {
+    const item = cur();
+    if (!item?.source) {
+      logLine('wait for the link to finish inspecting');
+      return;
+    }
+    const quality = (item.source.qualities || []).find((q) => {
+      const text = `${q.id} ${q.label || ''}`.toLowerCase();
+      return text.includes(String(digits));
+    });
+    if (!quality) {
+      logLine(`no ${digits}p tier for ${baseName(item.outDir)}`);
+      return;
+    }
+    if (AUDIO_FORMATS.includes(item.choice.format)) {
+      item.choice.format = item.source.formats.includes('mp4')
+        ? 'mp4'
+        : item.source.formats[0];
+    }
+    item.choice.qualityId = quality.id;
+    logLine(`quality → ${quality.label || quality.id}`);
+    requestRender();
+  }
+
+  function yankSelected() {
+    const item = cur();
+    if (!item) return;
+    const copied = copyToClipboard(item.url);
+    logLine(
+      copied
+        ? `link copied: ${truncate(item.url, 60)}`
+        : 'clipboard unavailable — link printed in the log below',
+    );
+    if (!copied) logLine(item.url);
+    requestRender();
+  }
+
+  function runPaletteCommand(id) {
+    switch (id) {
+      case 'audio':
+        setFormat(cur(), 'mp3');
+        break;
+      case 'video':
+        setFormat(cur(), 'mp4');
+        break;
+      case 'best': {
+        const item = cur();
+        if (item?.source?.qualities?.length) {
+          item.choice.qualityId = item.source.qualities[0].id;
+          if (AUDIO_FORMATS.includes(item.choice.format) && item.source.formats.includes('mp4')) {
+            item.choice.format = 'mp4';
+          }
+          logLine(`quality → ${item.source.qualities[0].label || item.choice.qualityId}`);
+          requestRender();
+        } else {
+          logLine('this source has no quality tiers');
+        }
+        break;
+      }
+      case 'start':
+        downloadSelected();
+        break;
+      case 'all':
+        downloadAll();
+        break;
+      case 'pause':
+        paused = !paused;
+        logLine(paused ? '‖ dispatcher paused' : '▶ dispatcher running');
+        break;
+      case 'add':
+        openInput('Link to add', '', (value) => {
+          const url = String(value || '').trim();
+          if (url) addItem(url);
+        });
+        break;
+      case 'schedule':
+        scheduleSelected();
+        break;
+      case 'chapters':
+        loadChapters(cur());
+        break;
+      case 'telegram':
+        telegramSelected();
+        break;
+      case 'remove':
+        removeSelected();
+        break;
+      case 'retry':
+        retrySelected();
+        break;
+      case 'yank':
+        yankSelected();
+        break;
+      case 'help':
+        overlay = { type: 'help' };
+        break;
+      case 'quit':
+        quit();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function applyPaletteResult(result) {
+    if (!result) return;
+    if (result.type === 'command') {
+      runPaletteCommand(result.command.id);
+    } else if (result.type === 'quality') {
+      setQualityByNumber(result.value);
+    } else if (result.type === 'item') {
+      const index = items.indexOf(result.item);
+      if (index !== -1) {
+        selected = index;
+        focus = 'queue';
+        requestRender();
+      }
+    }
+  }
+
   function scheduleSelected() {
     const item = cur();
     if (!item) return;
@@ -673,6 +807,22 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     requestRender();
   }
 
+  let pendingG = 0;
+
+  function jumpTo(index) {
+    const item = cur();
+    if (focus === 'queue') {
+      selected = index < 0 ? Math.max(0, items.length - 1) : 0;
+    } else if (focus === 'format' && item?.source?.formats?.length) {
+      item.selFormat = index < 0 ? item.source.formats.length - 1 : 0;
+    } else if (focus === 'quality' && item.source?.qualities?.length) {
+      item.selQuality = index < 0 ? item.source.qualities.length - 1 : 0;
+    } else if (focus === 'chapters' && item?.chapters?.length) {
+      item.selChapter = index < 0 ? item.chapters.length - 1 : 0;
+    }
+    requestRender();
+  }
+
   const FOCUS_ORDER = ['queue', 'format', 'quality', 'chapters'];
 
   function cycleFocus() {
@@ -723,6 +873,43 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       }
       return;
     }
+    if (overlay.type === 'palette') {
+      const results = buildPaletteResults(overlay.value, items);
+      if (key?.name === 'escape') {
+        overlay = null;
+        requestRender();
+        return;
+      }
+      if (key?.name === 'return' || key?.name === 'enter') {
+        const result = results[overlay.sel] || results[0];
+        overlay = null;
+        applyPaletteResult(result);
+        requestRender();
+        return;
+      }
+      if (key?.name === 'up') {
+        overlay.sel = Math.max(0, overlay.sel - 1);
+        requestRender();
+        return;
+      }
+      if (key?.name === 'down') {
+        overlay.sel = Math.min(Math.max(0, results.length - 1), overlay.sel + 1);
+        requestRender();
+        return;
+      }
+      if (key?.name === 'backspace' || str === '\b' || str === '\x7f') {
+        overlay.value = overlay.value.slice(0, -1);
+        overlay.sel = 0;
+        requestRender();
+        return;
+      }
+      if (str && str.length === 1 && str >= ' ' && !key?.ctrl && !key?.meta) {
+        overlay.value += str;
+        overlay.sel = 0;
+        requestRender();
+      }
+      return;
+    }
     if (key?.name === 'escape') {
       overlay = null;
       requestRender();
@@ -759,6 +946,14 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       quit();
       return;
     }
+    if (key?.ctrl && key.name === 'd') {
+      move(10);
+      return;
+    }
+    if (key?.ctrl && key.name === 'u') {
+      move(-10);
+      return;
+    }
     switch (key?.name) {
       case 'up':
         move(-1);
@@ -788,6 +983,26 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
         break;
       case 'j':
         move(1);
+        break;
+      case ' ':
+        downloadSelected();
+        break;
+      case '/':
+        openPalette();
+        break;
+      case 'g':
+        if (Date.now() - pendingG < 500) {
+          jumpTo(0);
+          pendingG = 0;
+        } else {
+          pendingG = Date.now();
+        }
+        break;
+      case 'G':
+        jumpTo(-1);
+        break;
+      case 'y':
+        yankSelected();
         break;
       case 'q':
         quit();
@@ -909,7 +1124,10 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
         const index = offset + i;
         const cursor = focus === 'format' && index === item.selFormat ? '▸' : ' ';
         const mark = choice.format === format ? '●' : ' ';
-        fmtCol.push(`${cursor}${mark} ${formatLabel(format)}`);
+        const line = `${cursor}${mark} ${formatLabel(format)}`;
+        fmtCol.push(
+          focus === 'format' && index === item.selFormat ? paint('amber', line) : line,
+        );
       });
     }
     if (item.source?.qualities?.length) {
@@ -927,7 +1145,10 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
           const index = offset + i;
           const cursor = focus === 'quality' && index === item.selQuality ? '▸' : ' ';
           const mark = choice.qualityId === quality.id ? '●' : ' ';
-          qualCol.push(`${cursor}${mark} ${quality.label}${quality.detail ? ` ${quality.detail}` : ''}`);
+          const line = `${cursor}${mark} ${quality.label}${quality.detail ? ` ${quality.detail}` : ''}`;
+          qualCol.push(
+            focus === 'quality' && index === item.selQuality ? paint('amber', line) : line,
+          );
         });
       }
     }
@@ -949,12 +1170,25 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
         const chapter = item.chapters[i];
         const cursor = focus === 'chapters' && i === item.selChapter ? '▸' : ' ';
         const mark = item.chapter?.title === chapter.title ? '●' : ' ';
-        rows.push(`${cursor}${mark} ${clock(chapter.start)} ${truncate(chapter.title, width - 12)}`);
+        const line = `${cursor}${mark} ${clock(chapter.start)} ${truncate(chapter.title, width - 12)}`;
+        rows.push(
+          focus === 'chapters' && i === item.selChapter ? paint('amber', line) : line,
+        );
       }
     } else {
       rows.push(paint('dim', 'chapters: press c to load (YouTube videos)'));
     }
     return rows;
+  }
+
+  function hintKeys() {
+    if (focus === 'format' || focus === 'quality') {
+      return '↑↓/jk move · Enter apply · v video · m audio · Tab next · Esc back';
+    }
+    if (focus === 'chapters') {
+      return '↑↓/jk move · Enter queue chapter · Tab next · Esc back';
+    }
+    return 'a add · d start · / commands · s sched · ? keys · q quit';
   }
 
   function statusBar(width) {
@@ -965,8 +1199,7 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     } · spotDL ${nativeInfo.checking ? '…' : nativeInfo.spotdl ? '✓' : '✕'}${
       endAtMs ? ` · ends ${formatStamp(endAtMs)}` : ''
     }`;
-    const keysRaw =
-      'a add · d dl · D all · v video · m audio · s sched · c chap · ? keys · q quit';
+    const keysRaw = hintKeys();
     const left = paint(
       'dim',
       truncate(leftRaw, Math.max(8, width - keysRaw.length - 2)),
@@ -996,6 +1229,25 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     const H = screen.height;
     if (overlay?.type === 'help') {
       screen.frame(centered(KEYBINDINGS, W, H).join('\n'));
+      return;
+    }
+    if (overlay?.type === 'palette') {
+      const results = buildPaletteResults(overlay.value, items);
+      const rows = [
+        `> ${overlay.value}█`,
+        '',
+        ...results.map((result, i) => {
+          const cursor = i === overlay.sel ? '▸' : ' ';
+          const text = `${cursor} ${String(result.label || '').padEnd(14)} ${paint(
+            'dim',
+            result.desc || '',
+          )}`;
+          return i === overlay.sel ? paint('amber', text) : text;
+        }),
+        '',
+        paint('dim', 'Enter run · ↑↓ select · Esc close'),
+      ];
+      screen.frame(centered(rows, W, H, 'commands (/)').join('\n'));
       return;
     }
     if (overlay?.type === 'input') {
@@ -1029,7 +1281,9 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       const { offset, count } = scrollWindow(items.length, selected, queueH - 2);
       for (let i = offset; i < offset + count; i += 1) {
         const cursor = i === selected && focus === 'queue' ? '▸' : ' ';
-        qLines.push(`${cursor}${describeItem(items[i], content - 6)}`);
+        qLines.push(
+          `${cursor}${describeItem(items[i], content - 6, i === selected && focus === 'queue')}`,
+        );
       }
       if (items.length > count) {
         qLines.push(paint('dim', `  … ${items.length - count} more (j/k to scroll)`));

@@ -117,7 +117,8 @@ If a video has official chapters or a timestamped description, the video card li
 them. Click a row's download icon to queue only that time range, or **Download all**
 to queue every chapter as a separate file.
 
-- Files are named `<video> - HH-MM-SS - <chapter>.<ext>`.
+- Files are named `<chapter>.<ext>` — just the chapter title, with no video
+  title or timestamp.
 - The format and quality controls on the card apply to each chapter job.
 - Accurate cuts use ffmpeg; the native host adds `--force-keyframes-at-cuts`.
 - At least two timestamps are required. Detection uses official chapter markers and

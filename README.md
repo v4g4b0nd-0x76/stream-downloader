@@ -49,9 +49,10 @@ npm run cli -- https://www.youtube.com/watch?v=... --telegram
 It accepts direct HLS/progressive links, YouTube videos/playlists, and Spotify
 tracks/albums/playlists/artists. Interactive runs open a **full-screen TUI** —
 a queue panel with live per-item progress, format/quality/chapter lists, a
-scheduler (`s`), pause/resume (`p`), and vi-style key bindings (`?` shows them
-all). `--no-tui` keeps the classic prompt flow. YouTube/Spotify use the same
-Python native bridge as the extension.
+scheduler (`s`), a `/` command palette (`/audio`, `/720`, `/start`, …),
+pause/resume (`p`), and vi-style key bindings (`?` shows them all). The classic
+prompt CLI is still available with `--cli`; `--no-tui` runs without prompts.
+YouTube/Spotify use the same Python native bridge as the extension.
 
 For YouTube, `--telegram` (or the `t` key in the TUI) hands the page link to
 @MegaSaverBot instead of downloading locally; the bot delivers the file in
@@ -103,8 +104,9 @@ all** to queue every chapter as a separate file.
 
 <p><img src="docs/screenshots/youtube-chapters.png" alt="YouTube video card with timestamped chapters and per-chapter download actions" width="360"></p>
 
-Files are saved as `<video> - HH-MM-SS - <chapter>.<ext>`, using the format and
-quality selected in the card. Accurate cuts use ffmpeg; the host adds
+Files are saved as `<chapter>.<ext>` — just the chapter title, with no video
+title or timestamp — using the format and quality selected in the card.
+Accurate cuts use ffmpeg; the host adds
 `--force-keyframes-at-cuts`. At least two timestamps are required. This applies to
 YouTube videos, not playlists or Spotify. See the
 [usage guide](docs/USAGE.md#youtube-chapters).

@@ -17,6 +17,7 @@ export function parseArgs(argv = []) {
     chapters: false,
     chapter: '',
     yes: false,
+    cli: false,
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     quality: '',
     format: '',
@@ -37,6 +38,9 @@ export function parseArgs(argv = []) {
   };
 
   const positional = [];
+  let noTui = false;
+  let sawCli = false;
+  let sawTui = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
@@ -89,6 +93,15 @@ export function parseArgs(argv = []) {
         break;
       case '--no-tui':
         opts.interactive = false;
+        noTui = true;
+        break;
+      case '--cli':
+        opts.cli = true;
+        sawCli = true;
+        break;
+      case '--tui':
+        opts.cli = false;
+        sawTui = true;
         break;
       case '-q':
       case '--quality':
@@ -167,6 +180,15 @@ export function parseArgs(argv = []) {
 
   opts.urls = positional.slice();
   opts.url = opts.urls[0] || '';
+  if (sawCli && sawTui) {
+    throw new Error('Choose either --cli or --tui, not both');
+  }
+  if (opts.cli && noTui) {
+    throw new Error('Choose either --cli or --no-tui, not both');
+  }
+  if (sawTui && noTui) {
+    throw new Error('Choose either --tui or --no-tui, not both');
+  }
   const isQueue = Boolean(opts.queue) || opts.urls.length > 1;
   if (isQueue) {
     if (opts.telegram) {

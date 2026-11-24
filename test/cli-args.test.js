@@ -135,6 +135,25 @@ describe('CLI arguments', () => {
     );
   });
 
+  it('selects between the classic CLI and the full-screen TUI', () => {
+    assert.equal(parseArgs(['https://x.test', '--cli']).cli, true);
+    assert.equal(parseArgs(['https://x.test', '--tui']).cli, false);
+    assert.equal(parseArgs(['https://x.test']).cli, false);
+    assert.equal(parseArgs(['https://x.test', '--no-tui']).interactive, false);
+    assert.throws(
+      () => parseArgs(['https://x.test', '--cli', '--tui']),
+      /either --cli or --tui/,
+    );
+    assert.throws(
+      () => parseArgs(['https://x.test', '--cli', '--no-tui']),
+      /either --cli or --no-tui/,
+    );
+    assert.throws(
+      () => parseArgs(['https://x.test', '--tui', '--no-tui']),
+      /either --tui or --no-tui/,
+    );
+  });
+
   it('parses queue and scheduling flags', () => {
     const opts = parseArgs([
       '--queue',

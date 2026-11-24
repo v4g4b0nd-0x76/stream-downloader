@@ -55,13 +55,15 @@ URLs) for automation.
 
 ## Interactive TUI
 
-Any interactive run opens a full-screen, keyboard-driven app — with or without a
-URL on the command line:
+Interactive runs open a full-screen, keyboard-driven app by default — with or
+without a URL on the command line. The classic prompt CLI is still available
+with `--cli` (see below); `--tui` selects the full-screen app explicitly.
 
 ```bash
 stream-save
 stream-save https://cdn.example/master.m3u8
 stream-save --queue nightly.txt --start-at 22:30
+stream-save --cli https://cdn.example/master.m3u8   # classic prompts
 ```
 
 The screen has four areas: the **queue** (every link with its live status and
@@ -93,6 +95,8 @@ Key bindings:
 
 | Key | Action |
 | --- | --- |
+| `/` | Command palette: `/audio`, `/video`, `/best`, `/720`, `/start`, `/add`, … |
+| `Space` | Start the selected item (same as `d`) |
 | `a` | Add a link (input box; queue file entries are preloaded) |
 | `d` / `Enter` | Download the selected item now (arm it) |
 | `D` | Arm and download every item |
@@ -103,13 +107,41 @@ Key bindings:
 | `o` | Edit the item's output directory |
 | `c` | Load YouTube chapters; `Enter` on a chapter queues it as its own file |
 | `t` | Send the item's YouTube link to @MegaSaverBot |
+| `y` | Copy the item link to the clipboard |
 | `x` | Remove the item (cancels it first when running) |
 | `r` | Retry a failed item |
 | `p` | Pause / resume the dispatcher (running downloads continue) |
+| `gg` / `G` | Jump to the first / last item |
+| `Ctrl+d` / `Ctrl+u` | Page down / up in the focused list |
 | `Tab` | Move focus: queue → format → quality → chapters |
 | `↑`/`↓` or `j`/`k` | Move within the focused list; `Enter` applies |
 | `?` | Help overlay with all bindings |
 | `q` / `Ctrl+C` | Quit, cancel running jobs, print the summary |
+
+### Command palette
+
+Press `/` anywhere in the TUI. With an empty query it lists the everyday
+defaults; typing narrows commands and queue items together:
+
+```text
+╭─ commands (/) ───────────────────────────────────────────╮
+│> 720█                                                     │
+│                                                           │
+│▸ quality 720p   set the selected item's quality to 720p   │
+│  audio          switch selected item to audio (mp3)       │
+│                                                           │
+│  Enter run · ↑↓ select · Esc close                        │
+╰───────────────────────────────────────────────────────────╯
+```
+
+- `/audio`, `/video`, `/best` — switch the selected item's format/quality
+- `/720`, `/1080`, `/2160` — numeric quality shortcuts (`p` suffix optional)
+- `/start`, `/all`, `/pause`, `/retry`, `/remove`, `/yank`, `/add`,
+  `/schedule`, `/chapters`, `/telegram`, `/help`, `/quit`
+- anything else filters the queue; `Enter` jumps to the matching item
+
+The selected row is highlighted in the queue and in whichever detail list has
+focus, and the footer always shows the keys for the focused panel.
 
 Notes:
 
@@ -119,18 +151,20 @@ Notes:
   waiting items show a countdown. `--yes` arms everything on start, `--jobs`
   sets the parallel limit.
 - Chapter downloads inherit the parent item's format and quality and save as
-  `<video> - HH-MM-SS - <chapter>.<ext>`.
+  `<chapter>.<ext>` — the chapter title only.
 - On quit you get the same per-item summary as the flag-driven queue;
   `--json` prints it as JSON.
 
 If the terminal cannot run the alternate-screen app, the CLI falls back to the
-classic prompt flow. `--no-tui`, `--json`, `--list`, `--telegram`, and the
-chapter flags skip the TUI entirely.
+classic prompt flow. `--cli`, `--no-tui`, `--json`, `--list`, `--telegram`, and
+the chapter flags skip the TUI entirely.
 
-## Classic prompt flow (fallback)
+## Classic prompt CLI (`--cli`)
 
-With `--no-tui`, or when the full-screen app is unavailable, interactive runs
-use the classic prompt flow:
+The original prompt-driven CLI is still available alongside the TUI. Use
+`--cli` to keep the classic flow; `--no-tui` runs the same commands without any
+prompts (flags and defaults only), and the TUI falls back to these prompts if
+the terminal cannot run it:
 
 ```text
   STREAM SAVE  engine
@@ -211,14 +245,17 @@ Select [1]: 2
 
 → Chapter 1/2 · Intro
 [████████████████████] 100% · ...
-✔ Saved Chaptered Video - 00-00-00 - Intro.mp4
+✔ Saved Intro.mp4
 ```
 
 Each chapter is downloaded as an independent yt-dlp section and saved as:
 
 ```text
-<video> - HH-MM-SS - <chapter>.<ext>
+<chapter>.<ext>
 ```
+
+The filename is the chapter's own title — no video title and no timestamp — so
+a timestamped music mix produces files like `Amerie - 1 Thing (2005).mp4`.
 
 Use official YouTube chapters or timestamp lines in the description. At least two
 timestamps are required. Accurate cuts use ffmpeg; the native host adds
@@ -328,6 +365,8 @@ Options:
 | `--concurrency <n>` | HLS segment concurrency |
 | `--retries <n>` | HLS segment retries |
 | `-y, --yes` | Skip the confirmation prompt |
+| `--tui` | Open the full-screen TUI (default when interactive) |
+| `--cli` | Use the classic prompt CLI instead of the full-screen TUI |
 | `--no-tui` | Do not prompt; use flags/defaults |
 | `--list` / `--json` | Inspect only |
 | `--download` | Download after `--list`/`--json` |
@@ -350,6 +389,9 @@ contributes its containing directory; use `--out-dir` to be explicit.
   system VPN. For SOCKS5, `pipx inject spotdl pysocks`.
 - `--proxy` applies to YouTube/Spotify native jobs. Direct HLS/media requests use
   Node/system networking.
+- At 480p and below yt-dlp prefers a single progressive MP4 file instead of
+  DASH video+audio fragments. Some networks throttle the separate fragment
+  streams hard; the progressive file downloads much faster and needs no merge.
 - Spotify Radio has no public URL; use a playlist or artist page.
 
 ## Exit codes

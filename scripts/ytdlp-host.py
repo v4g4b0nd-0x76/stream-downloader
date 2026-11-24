@@ -411,13 +411,14 @@ def handle_download(payload):
     is_section = section_start is not None
 
     if is_section:
-        start_label = format_section_clock(section_start).replace(':', '-')
+        # Chapter files are named after the chapter only — no video title and
+        # no timestamp, so they read like normal track names. A trailing
+        # release year is dropped ("Artist - Song (2005)" -> "Artist - Song").
         chapter_label = chapter_title or f'Chapter {chapter_number}'
-        safe_name = sanitize_filename(
-            ' - '.join(part for part in (media_title, start_label, chapter_label) if part)
-        )
-        if not safe_name:
-            safe_name = f'chapter-{start_label}'
+        cleaned_label = re.sub(r'\s*\((?:19|20)\d{2}\)\s*$', '', chapter_label).strip()
+        if cleaned_label:
+            chapter_label = cleaned_label
+        safe_name = sanitize_filename(chapter_label) or f'chapter-{chapter_number}'
         output_template = f'{safe_name}.%(ext)s'
     else:
         output_template = (
@@ -478,15 +479,25 @@ def handle_download(payload):
         cmd.extend(['-x', '--audio-format', audio_fmt, '--audio-quality', '0'])
     else:
         # Prefer MP4/AAC when available, then fall back to any video/audio pair.
+        # At 480p and below prefer a single progressive file: one connection
+        # avoids the per-stream throttling that DASH fragments can hit.
         height_match = re.search(r'(\d{3,4})p', quality)
         if height_match:
-            max_h = height_match.group(1)
-            fmt = (
-                f"bv*[height<={max_h}][ext=mp4]+ba*[ext=m4a]"
-                f"/b[height<={max_h}][ext=mp4]"
-                f"/bv*[height<={max_h}]+ba/b[height<={max_h}]"
-                "/best"
-            )
+            max_h = int(height_match.group(1))
+            if max_h <= 480:
+                fmt = (
+                    f"b[height<={max_h}][ext=mp4]"
+                    f"/bv*[height<={max_h}][ext=mp4]+ba*[ext=m4a]"
+                    f"/bv*[height<={max_h}]+ba/b[height<={max_h}]"
+                    "/best"
+                )
+            else:
+                fmt = (
+                    f"bv*[height<={max_h}][ext=mp4]+ba*[ext=m4a]"
+                    f"/b[height<={max_h}][ext=mp4]"
+                    f"/bv*[height<={max_h}]+ba/b[height<={max_h}]"
+                    "/best"
+                )
         else:
             fmt = "bv*[ext=mp4]+ba*[ext=m4a]/b[ext=mp4]/bv*+ba/b"
         cmd.extend(['-f', fmt, '--merge-output-format', 'mp4'])

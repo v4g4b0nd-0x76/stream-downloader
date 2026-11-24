@@ -790,6 +790,7 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     const wantsTui =
       opts.interactive &&
+      !opts.cli &&
       !opts.json &&
       !opts.list &&
       !opts.telegram &&
@@ -827,11 +828,12 @@ export async function main(argv = process.argv.slice(2)) {
       });
     }
 
+    prompter = getPrompter();
     if (!opts.url) {
       if (!opts.interactive) {
         throw new Error('A media URL is required in non-interactive mode');
       }
-      opts.url = await getPrompter().ask('Media URL');
+      opts.url = await prompter.ask('Media URL');
     }
 
     const source = await inspectSource(opts.url, { fetchImpl, headers });
