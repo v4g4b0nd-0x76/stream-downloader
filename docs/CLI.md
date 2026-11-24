@@ -55,11 +55,84 @@ URLs) for automation.
 
 ## Interactive TUI
 
+Any interactive run opens a full-screen, keyboard-driven app — with or without a
+URL on the command line:
+
 ```bash
+stream-save
 stream-save https://cdn.example/master.m3u8
+stream-save --queue nightly.txt --start-at 22:30
 ```
 
+The screen has four areas: the **queue** (every link with its live status and
+progress), **details** for the selected item (source info, format list, quality
+list, chapter list), an event **log**, and a status bar with the key bindings.
+
+```text
+              ╭─ queue · 1 running ───────────────────────────────────────╮
+              │ ▸ 01 show-a · MP4 (video)·best  ↓ 64% · 3.1 MB/s          │
+              │   02 show-b · MPEG-TS  queued                             │
+              ╰───────────────────────────────────────────────────────────╯
+              ╭─ details · focus: format (Tab) ───────────────────────────╮
+              │ HLS master · show a                                       │
+              │ → /home/you/Downloads/01-show-a                           │
+              │ format MP4 (video) · quality best                         │
+              │ Tab focus lists · ↑↓/jk move · Enter apply · v video · m  │
+              │ ▸ FORMAT ◂  (Enter applies)      QUALITY                  │
+              │ ▸● MP4 (video)                   ● best available         │
+              │   MP3 (audio)                      1080p                  │
+              │ chapters: press c to load (YouTube videos)                │
+              ╰───────────────────────────────────────────────────────────╯
+              ◼ 1/2 · 2 jobs · yt-dlp ✓ · spotDL ✓   a add · d dl · …
 ```
+
+The layout is centered and width-capped, so wide terminals stay tidy and long
+URLs are always truncated inside their panels.
+
+Key bindings:
+
+| Key | Action |
+| --- | --- |
+| `a` | Add a link (input box; queue file entries are preloaded) |
+| `d` / `Enter` | Download the selected item now (arm it) |
+| `D` | Arm and download every item |
+| `v` | Switch the selected item to video (mp4) |
+| `m` | Switch the selected item to audio (mp3) |
+| `f` | Focus the format list directly |
+| `s` | Schedule start/end for the item (`HH:MM`, `YYYY-MM-DD HH:MM`, `+15m`) |
+| `o` | Edit the item's output directory |
+| `c` | Load YouTube chapters; `Enter` on a chapter queues it as its own file |
+| `t` | Send the item's YouTube link to @MegaSaverBot |
+| `x` | Remove the item (cancels it first when running) |
+| `r` | Retry a failed item |
+| `p` | Pause / resume the dispatcher (running downloads continue) |
+| `Tab` | Move focus: queue → format → quality → chapters |
+| `↑`/`↓` or `j`/`k` | Move within the focused list; `Enter` applies |
+| `?` | Help overlay with all bindings |
+| `q` / `Ctrl+C` | Quit, cancel running jobs, print the summary |
+
+Notes:
+
+- New items are inspected immediately; format/quality defaults are preselected
+  and can be changed per item before or during a queue run.
+- `--start-at` / `--end-at` and per-entry times from a `--queue` file apply;
+  waiting items show a countdown. `--yes` arms everything on start, `--jobs`
+  sets the parallel limit.
+- Chapter downloads inherit the parent item's format and quality and save as
+  `<video> - HH-MM-SS - <chapter>.<ext>`.
+- On quit you get the same per-item summary as the flag-driven queue;
+  `--json` prints it as JSON.
+
+If the terminal cannot run the alternate-screen app, the CLI falls back to the
+classic prompt flow. `--no-tui`, `--json`, `--list`, `--telegram`, and the
+chapter flags skip the TUI entirely.
+
+## Classic prompt flow (fallback)
+
+With `--no-tui`, or when the full-screen app is unavailable, interactive runs
+use the classic prompt flow:
+
+```text
   STREAM SAVE  engine
 
   HLS master · HLS stream
@@ -73,8 +146,6 @@ Select [1]: 1
 Format
   1. MP4 (video)
   2. MPEG-TS
-  3. M4A (audio)
-  4. AUTO
 Select [1]: 2
 
   duration 4s · estimated 2.5 MB at 5.2 Mbps
@@ -91,7 +162,8 @@ output can be piped safely.
 
 ## Send to Telegram
 
-For YouTube videos and playlists, the TUI asks where the result should go:
+In the full-screen TUI, press `t` on a YouTube item. In the classic flow the
+CLI asks where the result should go:
 
 ```text
 Action
@@ -124,7 +196,11 @@ bot/server, because a terminal client cannot message a third-party bot as you.
 
 ## YouTube chapters
 
-For a single YouTube video, the CLI fetches metadata and offers chapter downloads
+In the full-screen TUI, select a YouTube video item, press `c` to load its
+chapters, then `Enter` on a chapter row to queue it as its own file (the child
+inherits format/quality and output directory).
+
+In the classic/flag flow, the CLI fetches metadata and offers chapter downloads
 when timestamps are present:
 
 ```text
@@ -151,6 +227,52 @@ timestamps are required. Accurate cuts use ffmpeg; the native host adds
 The CLI fetches metadata first, so a video that is region-blocked cannot expose
 chapters or download sections. Use `--proxy`, a VPN, or the Telegram handoff in
 that case.
+
+If yt-dlp reads a video's metadata but finds **no downloadable formats**, the CLI
+stops with a clear message instead of attempting a doomed job — that video is
+blocked for your network (rights holder/region). See Troubleshooting.
+
+## Queues and scheduling
+
+Pass several URLs, or a queue file, and the CLI downloads them in parallel —
+each item into its own directory under the base output directory
+(`~/Downloads` by default):
+
+```bash
+# Two links in parallel, each into its own folder
+stream-save https://www.youtube.com/watch?v=AAA \
+            https://www.youtube.com/watch?v=BBB \
+            --jobs 2 --out-dir ~/Downloads --yes
+
+# Queue file with per-item directories and start/end times
+stream-save --queue nightly.txt --start-at 22:30 --end-at 06:00 --jobs 3 --yes
+```
+
+Queue file format — one entry per line, `#` comments, all columns after the URL
+optional:
+
+```text
+https://www.youtube.com/watch?v=AAA | ~/Downloads/Music   | 22:30
+https://www.youtube.com/playlist?list=PL1
+https://cdn.example/movie.m3u8      | ~/Downloads/Films   | +15m | 23:00
+```
+
+Behavior:
+
+- Each entry downloads into `outDir` when given, otherwise
+  `<base>/<NN>-<slug>` (video/playlist id, or host+path).
+- `--start-at` / per-entry start accepts `HH:MM`, `HH:MM:SS`,
+  `YYYY-MM-DD HH:MM`, or `+90s`/`+15m`/`+2h`/`+1d` offsets. Bare `HH:MM` that is
+  already past rolls to tomorrow. Items wait, visibly, until their time.
+- `--end-at` closes the window: running downloads are cancelled, entries that
+  never started are skipped, and a summary explains each one.
+- `--jobs` caps parallel downloads (default 2, max 8). Every job runs in its
+  own native host process, so YouTube/Spotify and direct links can run side by
+  side.
+- Quality/format flags (`--quality`, `--format`, `--bitrate`) apply to every
+  entry. The schedule table, live per-item progress, and a final summary
+  (saved/failed/skipped/cancelled) are always shown; `--json` prints the
+  summary as JSON.
 
 ## Non-interactive downloads
 
@@ -180,6 +302,10 @@ stream-save https://www.youtube.com/watch?v=... \
 # Send a YouTube page to @MegaSaverBot instead of saving locally
 stream-save https://www.youtube.com/watch?v=... --telegram
 
+# Parallel queue from a file, starting at 22:30, hard stop at 06:00
+stream-save --queue nightly.txt --start-at 22:30 --end-at 06:00 \
+  --jobs 3 --out-dir ~/Downloads --yes
+
 # Spotify playlist/album/artist/track
 stream-save https://open.spotify.com/playlist/... \
   --format mp3 --bitrate 128k --out-dir ~/Downloads --yes
@@ -208,6 +334,10 @@ Options:
 | `--telegram` | Send a YouTube page link to @MegaSaverBot instead of downloading |
 | `--chapters` | Download every detected YouTube chapter separately |
 | `--chapter <n>` | Download only chapter number `n` (1-based) |
+| `--queue <file>` | Queue file: `URL [| outDir [| start [| end]]]` |
+| `--jobs <n>` | Parallel queue downloads (default 2, max 8) |
+| `--start-at <time>` | When the queue (or an entry) may start |
+| `--end-at <time>` | When the download window closes |
 
 For YouTube/Spotify, the native tools choose filenames from the title. `--out`
 contributes its containing directory; use `--out-dir` to be explicit.
@@ -271,6 +401,10 @@ and warnings stay on stderr.
   blocked the video for your region. This is not a chapter-detection bug; yt-dlp
   cannot read metadata or sections. Use `--proxy`/a VPN in another region,
   `--telegram` so the bot’s network can try, or choose another video.
+- “no downloadable formats … metadata and chapters were read”: yt-dlp extracted
+  the metadata (title/chapters work), but every media format is withheld from
+  this network — the same rights/region block. The CLI refuses the download up
+  front instead of failing later; chapters would fail too.
 - Spotify 401/rootlist: private playlist; enable `--user-auth` and complete the
   Spotify login prompt.
 - 256 kbps: provide `--cookies` with a YouTube Music Premium cookies file.

@@ -134,4 +134,59 @@ describe('CLI arguments', () => {
       /positive number/,
     );
   });
+
+  it('parses queue and scheduling flags', () => {
+    const opts = parseArgs([
+      '--queue',
+      '~/nightly.txt',
+      '--start-at',
+      '22:30',
+      '--end-at',
+      '+2h',
+      '--jobs',
+      '3',
+      '--out-dir',
+      '~/Downloads',
+      '--yes',
+    ]);
+    assert.equal(opts.queue, '~/nightly.txt');
+    assert.equal(opts.startAt, '22:30');
+    assert.equal(opts.endAt, '+2h');
+    assert.equal(opts.jobs, 3);
+    assert.equal(opts.outDir, '~/Downloads');
+  });
+
+  it('treats multiple URLs as a queue', () => {
+    const opts = parseArgs(['https://a.test/1', 'https://a.test/2', '--yes']);
+    assert.equal(opts.urls.length, 2);
+    assert.equal(opts.url, 'https://a.test/1');
+  });
+
+  it('rejects queue combinations that do not apply', () => {
+    assert.throws(
+      () => parseArgs(['https://a.test/1', 'https://a.test/2', '--telegram']),
+      /--telegram cannot be combined with a queue/,
+    );
+    assert.throws(
+      () => parseArgs(['--queue', 'q.txt', '--chapters']),
+      /Chapter options cannot be combined with a queue/,
+    );
+    assert.throws(
+      () => parseArgs(['https://a.test/1', 'https://a.test/2', '--list']),
+      /--list applies to a single URL/,
+    );
+    assert.throws(
+      () => parseArgs(['--queue', 'q.txt', '--out', 'movie.mp4']),
+      /queues use per-item directories/,
+    );
+    assert.equal(parseArgs(['https://a.test/1', '--jobs', '99']).jobs, 8);
+    assert.throws(
+      () => parseArgs(['https://a.test/1', '--jobs', '0']),
+      /--jobs must be a positive number/,
+    );
+    assert.throws(
+      () => parseArgs(['https://a.test/1', '--jobs', 'zero']),
+      /--jobs must be a positive number/,
+    );
+  });
 });

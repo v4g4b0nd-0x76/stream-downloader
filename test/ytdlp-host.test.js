@@ -464,7 +464,7 @@ exit 0
       fakeYtDlp,
       `#!/bin/sh
 cat <<'JSON'
-{"title":"Chaptered Video","duration":300,"description":"0:00 Intro\\n1:40 Middle","chapters":[{"start_time":0,"end_time":100,"title":"Intro"},{"start_time":100,"end_time":300,"title":"Middle"}]}
+{"title":"Chaptered Video","duration":300,"description":"0:00 Intro\\n1:40 Middle","formats":[{"ext":"mp4"}],"chapters":[{"start_time":0,"end_time":100,"title":"Intro"},{"start_time":100,"end_time":300,"title":"Middle"}]}
 JSON
 `,
       { mode: 0o755 },
@@ -493,6 +493,7 @@ JSON
 
     assert.equal(meta.title, 'Chaptered Video');
     assert.equal(meta.duration, 300);
+    assert.equal(meta.formatCount, 1);
     assert.equal(meta.chapters.length, 2);
     assert.equal(meta.chapters[0].title, 'Intro');
     assert.equal(meta.chapters[1].start, 100);

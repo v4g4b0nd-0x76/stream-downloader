@@ -1,0 +1,1120 @@
+/**
+ * Full-screen interactive TUI for Stream Save.
+ *
+ * Alternate-screen app with a queue panel, a details panel (format/quality/
+ * chapter lists), an event log, and a key-binding status bar. Everything is
+ * keyboard-driven; downloads run through the same job runner as the flag-driven
+ * queue, so behaviour matches across both frontends.
+ */
+
+import path from 'node:path';
+
+import {
+  inspectSource,
+  pickQuality,
+  pickSpotifyBitrate,
+} from '../engine/source.js';
+import { formatSpeed } from '../engine/format.js';
+import { parseChapterDescription } from '../lib/chapters.js';
+import { canHandoffSource, telegramDeepLink } from '../lib/telegram.js';
+import { copyToClipboard, openExternal } from './telegram.js';
+import { createQueueJobRunner, safeNativeCheck, expandHome } from './jobs.js';
+import {
+  queueSlug,
+  printQueueSummary,
+  parseQueueEntries,
+  prepareQueue,
+} from './queue.js';
+import { parseWhen, formatStamp, formatUntil } from './schedule.js';
+import {
+  Screen,
+  boxLines,
+  scrollWindow,
+  pad,
+  truncate,
+  visibleLength,
+} from './screen.js';
+import { paint, formatLabel, kindLabel } from './tui.js';
+
+const STATUS_ICONS = {
+  new: '○',
+  inspecting: '◌',
+  ready: '●',
+  waiting: '◷',
+  downloading: '▸',
+  done: '✔',
+  failed: '✖',
+  cancelled: '–',
+  skipped: '–',
+};
+
+const KEYBINDINGS = [
+  'a          add a link to the queue',
+  'd / Enter  download the selected item (arm it now)',
+  'D          download every item now',
+  'v          switch the selected item to video (mp4)',
+  'm          switch the selected item to audio (mp3)',
+  'f          focus the format list',
+  's          schedule start/end time for the item',
+  'o          edit the item output directory',
+  'c          load YouTube chapters for the item',
+  't          send a YouTube link to @MegaSaverBot',
+  'x          remove the item from the queue',
+  'r          retry a failed item',
+  'p          pause / resume the queue dispatcher',
+  'Tab        move focus: queue → format → quality → chapters',
+  '↑ / ↓, j/k move in the focused list · Enter applies',
+  '?          this help',
+  'q / Ctrl+C quit and print the summary',
+];
+
+/**
+ * @param {number} seconds
+ */
+function clock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad2 = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${pad2(m)}:${pad2(s)}` : `${m}:${pad2(s)}`;
+}
+
+/**
+ * Default format/quality/bitrate for a freshly inspected source.
+ * @param {object} source
+ * @param {object} opts
+ */
+export function chooseDefaults(source, opts) {
+  if (source.kind === 'spotify') {
+    const format = opts.format || source.formats[0];
+    const hasCookies = Boolean(opts.cookies);
+    let bitrate = '128k';
+    if (format === 'flac') {
+      bitrate = 'auto';
+    } else if (opts.bitrate) {
+      bitrate = pickSpotifyBitrate(source, opts.bitrate, hasCookies)?.id || '128k';
+    } else {
+      const usable = (source.bitrates || []).filter(
+        (b) => !b.requiresCookies || hasCookies,
+      );
+      if (usable.length) bitrate = usable[0].id;
+    }
+    return { format, qualityId: '', bitrate };
+  }
+
+  if (source.kind === 'youtube' || source.kind === 'youtube-playlist') {
+    const format = opts.format || 'mp4';
+    let qualityId = '';
+    if (format !== 'mp3') {
+      const quality = opts.quality
+        ? pickQuality(source, opts.quality)
+        : source.qualities[0];
+      qualityId = quality?.id || 'best';
+    }
+    return { format, qualityId, bitrate: '' };
+  }
+
+  const format = opts.format || source.formats[0];
+  const quality = opts.quality
+    ? pickQuality(source, opts.quality)
+    : source.qualities[0];
+  return { format, qualityId: quality?.id || '', bitrate: '' };
+}
+
+/**
+ * @param {object} item
+ */
+export function choiceLabel(item) {
+  const choice = item.choice;
+  if (!choice) return '';
+  const parts = [formatLabel(choice.format)];
+  const audioOnly = ['mp3', 'm4a', 'opus', 'flac'].includes(choice.format);
+  if (choice.qualityId && !audioOnly) parts.push(String(choice.qualityId));
+  if (choice.bitrate && item.source?.kind === 'spotify') {
+    parts.push(String(choice.bitrate));
+  }
+  return parts.join('·');
+}
+
+/**
+ * @param {object} progress
+ */
+function progressText(progress) {
+  if (!progress) return 'starting…';
+  const bits = [];
+  if (Number.isFinite(Number(progress.percent)) && progress.percent > 0) {
+    bits.push(`${Math.min(100, Math.round(progress.percent))}%`);
+  }
+  if (Number(progress.speedBps) > 0) bits.push(formatSpeed(progress.speedBps));
+  if (progress.message && !bits.length) return progress.message;
+  return bits.length ? `↓ ${bits.join(' · ')}` : '↓ downloading';
+}
+
+/**
+ * One queue row.
+ * @param {object} item
+ * @param {number} width
+ */
+export function describeItem(item, width = 100) {
+  const icon = STATUS_ICONS[item.status] || '○';
+  const tone =
+    item.status === 'done'
+      ? 'green'
+      : item.status === 'failed'
+        ? 'red'
+        : item.status === 'downloading'
+          ? 'amber'
+          : 'dim';
+  const slug = path.basename(item.outDir || `item-${item.id + 1}`);
+  let main = `${String(item.id + 1).padStart(2, '0')} ${paint(tone, icon)} ${slug}`;
+  if (item.chapter) main += ` · ⧗ ${item.chapter.title}`;
+  const choice = choiceLabel(item);
+  if (choice) main += ` · ${paint('dim', choice)}`;
+
+  let status = '';
+  const now = Date.now();
+  if (item.status === 'downloading') status = progressText(item.progress);
+  else if (item.status === 'inspecting') status = 'inspecting…';
+  else if (item.status === 'new') status = 'queued';
+  else if (item.start && item.start > now && ['ready', 'waiting'].includes(item.status)) {
+    status = `at ${formatStamp(item.start)} (in ${formatUntil(item.start, now)})`;
+  } else if (item.status === 'ready') {
+    status = item.armed ? 'queued' : 'ready';
+  } else if (item.status === 'failed') {
+    status = item.error || 'failed';
+  } else if (item.status === 'done') {
+    const count = Number(item.result?.count) || 1;
+    status = count > 1 ? `saved ${count} files` : `saved ${item.result?.filename || ''}`;
+  } else if (item.status === 'cancelled') {
+    status = item.error || 'cancelled';
+  } else if (item.status === 'skipped') {
+    status = item.error || 'skipped';
+  }
+
+  return truncate(`${main}  ${paint('dim', status)}`, width);
+}
+
+/**
+ * Map TUI items onto the shared queue summary shape.
+ * @param {Array<object>} items
+ */
+export function summarizeItems(items) {
+  const results = items.map((item) => {
+    const terminal = ['done', 'failed', 'cancelled', 'skipped'].includes(item.status);
+    return {
+      index: item.id,
+      url: item.url,
+      outDir: item.outDir,
+      status: terminal ? item.status : 'skipped',
+      error: terminal ? item.error : item.error || 'not started',
+      path: item.result?.path || item.outDir,
+      count: Number(item.result?.count) || 1,
+      filename: item.result?.filename || '',
+    };
+  });
+  const tally = { done: 0, failed: 0, skipped: 0, cancelled: 0 };
+  for (const result of results) tally[result.status] += 1;
+  return { results, tally };
+}
+
+/**
+ * Run the interactive TUI. Resolves with the process exit code.
+ * @param {object} opts parsed CLI options
+ * @param {object} deps { native, fetchImpl, headers, signal }
+ */
+export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
+  const screen = new Screen();
+
+  const jobsCap = Math.max(1, Number(opts.jobs) || 2);
+  const endAtMs = opts.endAt ? parseWhen(opts.endAt) : 0;
+  const globalStartMs = opts.startAt ? parseWhen(opts.startAt) : 0;
+  const baseDir = path.resolve(expandHome(opts.outDir || '~/Downloads'));
+
+  const items = [];
+  const running = new Set();
+  const log = [];
+  let nextId = 0;
+  let selected = 0;
+  let focus = 'queue';
+  let overlay = null;
+  let paused = false;
+  let stopping = false;
+  let tickTimer = null;
+  let renderTimer = null;
+  let exitCode = 0;
+  let finish = () => {};
+  let nativeInfo = { available: false, spotdl: false, checking: true };
+  let runJob = null;
+
+  const cur = () => items[selected] || null;
+  const baseName = (dir) => path.basename(dir || '');
+  const logLine = (text) => {
+    log.push(text);
+    if (log.length > 200) log.shift();
+    requestRender();
+  };
+
+  function requestRender() {
+    if (!screen.active || renderTimer || stopping) return;
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      render();
+    }, 60);
+  }
+
+  function addItem(url, extra = {}) {
+    const id = nextId++;
+    const item = {
+      id,
+      url,
+      outDir: extra.outDir || path.join(baseDir, queueSlug(url, id)),
+      start: extra.start ?? globalStartMs,
+      end: extra.end ?? 0,
+      status: 'new',
+      armed: Boolean(opts.yes),
+      source: null,
+      choice: null,
+      chapters: [],
+      chapter: extra.chapter || null,
+      title: extra.title || '',
+      selFormat: 0,
+      selQuality: 0,
+      selChapter: 0,
+      progress: null,
+      error: null,
+      result: null,
+      controller: null,
+      windowEnded: false,
+    };
+    if (item.chapter) {
+      item.choice = extra.choice || { format: 'mp4', qualityId: 'best', bitrate: '' };
+      item.status = item.start && item.start > Date.now() ? 'waiting' : 'ready';
+    } else {
+      inspect(item);
+    }
+    items.push(item);
+    selected = items.length - 1;
+    requestRender();
+    return item;
+  }
+
+  async function inspect(item) {
+    item.status = 'inspecting';
+    requestRender();
+    try {
+      const source = await inspectSource(item.url, { fetchImpl, headers });
+      item.source = source;
+      item.choice = chooseDefaults(source, opts);
+      item.status = item.start && item.start > Date.now() ? 'waiting' : 'ready';
+      logLine(`+ ${baseName(item.outDir)} · ${kindLabel(source)} detected`);
+      if (source.kind === 'youtube' && opts.format !== 'mp3') {
+        logLine(`  ${paint('dim', 'press c to load chapters for this video')}`);
+      }
+    } catch (err) {
+      item.status = 'failed';
+      item.error = err?.message || String(err);
+      logLine(`✖ ${baseName(item.outDir)} · ${item.error}`);
+    }
+    requestRender();
+  }
+
+  async function loadChapters(item) {
+    if (!item?.source || item.source.kind !== 'youtube') {
+      logLine('chapters: select a single YouTube video first');
+      return;
+    }
+    if (!nativeInfo.available) {
+      logLine('chapters need the native bridge (yt-dlp) — run ./scripts/install-host.sh');
+      return;
+    }
+    logLine('fetching chapters…');
+    try {
+      const meta = await native.metadata(
+        { jobId: `tui-${item.id}-meta`, url: item.source.url, proxy: opts.proxy || '' },
+        {},
+      );
+      item.title = meta.title || item.title;
+      let chapters = (meta.chapters || [])
+        .map((c) => ({
+          start: Number(c.start) || 0,
+          end: Number(c.end) || 0,
+          title: String(c.title || '').trim(),
+        }))
+        .filter((c) => c.title && c.start >= 0);
+      if (chapters.length < 2) {
+        chapters = parseChapterDescription(meta.description || '', Number(meta.duration) || 0);
+      }
+      item.chapters = chapters;
+      item.selChapter = 0;
+      if (Number(meta.formatCount) === 0) {
+        logLine('⚠ no downloadable formats for this video (region/rights block)');
+      } else if (chapters.length) {
+        logLine(`found ${chapters.length} chapters — Enter adds one to the queue`);
+      } else {
+        logLine('no chapters found for this video');
+      }
+    } catch (err) {
+      logLine(`chapters failed: ${err?.message || err}`);
+    }
+    requestRender();
+  }
+
+  function enqueueChapter(item, index) {
+    const chapter = item.chapters[index];
+    if (!chapter) return;
+    const child = addItem(item.url, {
+      outDir: item.outDir,
+      chapter: {
+        title: chapter.title,
+        start: chapter.start,
+        end: chapter.end,
+        index,
+      },
+      title: item.title,
+      choice: { ...(item.choice || {}) },
+    });
+    child.armed = false;
+    logLine(`+ chapter queued: ${chapter.title} (d to download)`);
+    selected = items.length - 1;
+  }
+
+  function launch(item) {
+    if (running.has(item) || stopping || !runJob) return;
+    item.status = 'downloading';
+    item.progress = null;
+    item.error = null;
+    item.result = null;
+    item.windowEnded = false;
+    item.controller = new AbortController();
+    running.add(item);
+    logLine(
+      `▸ ${baseName(item.outDir)}${item.chapter ? ` · ${item.chapter.title}` : ''} started`,
+    );
+    const entry = {
+      url: item.url,
+      outDir: item.outDir,
+      index: item.id,
+      format: item.choice?.format,
+      qualityId: item.choice?.qualityId,
+      bitrate: item.choice?.bitrate,
+      chapter: item.chapter,
+      title: item.title,
+    };
+    runJob(entry, {
+      signal: item.controller.signal,
+      onProgress: (progress) => {
+        item.progress = progress;
+        requestRender();
+      },
+    })
+      .then((result) => {
+        running.delete(item);
+        item.controller = null;
+        item.status = 'done';
+        item.result = result;
+        logLine(
+          `✔ ${baseName(item.outDir)}${item.chapter ? ` · ${item.chapter.title}` : ''} saved`,
+        );
+        requestRender();
+      })
+      .catch((err) => {
+        running.delete(item);
+        item.controller = null;
+        const message = err?.message || String(err);
+        const cancelled =
+          item.windowEnded ||
+          stopping ||
+          err?.name === 'AbortError' ||
+          /cancelled|aborted/i.test(message);
+        item.status = cancelled ? 'cancelled' : 'failed';
+        item.error = cancelled
+          ? item.windowEnded
+            ? 'window ended'
+            : 'cancelled'
+          : message;
+        logLine(`${cancelled ? '–' : '✖'} ${baseName(item.outDir)} ${item.error}`);
+        requestRender();
+      });
+    requestRender();
+  }
+
+  function tick() {
+    const now = Date.now();
+    let changed = false;
+
+    if (endAtMs && now >= endAtMs) {
+      for (const item of running) {
+        item.windowEnded = true;
+        item.controller?.abort();
+        changed = true;
+      }
+      for (const item of items) {
+        if (['ready', 'waiting', 'new'].includes(item.status) && item.armed) {
+          item.status = 'skipped';
+          item.error = 'download window ended';
+          item.armed = false;
+          changed = true;
+        }
+      }
+    } else if (!paused) {
+      for (const item of running) {
+        if (item.end && now >= item.end) {
+          item.windowEnded = true;
+          item.controller?.abort();
+          changed = true;
+        }
+      }
+      for (const item of items) {
+        if (item.status === 'waiting' && (!item.start || item.start <= now)) {
+          item.status = 'ready';
+          changed = true;
+        }
+      }
+      const launchable = items
+        .filter(
+          (it) =>
+            it.armed &&
+            it.status === 'ready' &&
+            (!it.start || it.start <= now) &&
+            (!it.end || now < it.end),
+        )
+        .sort((a, b) => (a.start || 0) - (b.start || 0) || a.id - b.id);
+      while (launchable.length && running.size < jobsCap) {
+        launch(launchable.shift());
+        changed = true;
+      }
+    }
+
+    if (changed || running.size) requestRender();
+  }
+
+  function quit() {
+    if (stopping) return;
+    stopping = true;
+    for (const item of running) item.controller?.abort();
+    if (tickTimer) clearInterval(tickTimer);
+    if (renderTimer) clearTimeout(renderTimer);
+    renderTimer = null;
+    screen.exit();
+    const summary = summarizeItems(items);
+    printQueueSummary(summary, opts.json);
+    exitCode = signal?.aborted ? 130 : summary.tally.failed > 0 ? 1 : 0;
+    finish(exitCode);
+  }
+
+  function openInput(title, initial, onSubmit) {
+    overlay = { type: 'input', title, value: initial || '', onSubmit };
+    requestRender();
+  }
+
+  function scheduleSelected() {
+    const item = cur();
+    if (!item) return;
+    openInput('Start at (HH:MM / YYYY-MM-DD HH:MM / +15m, empty = now)', '', (startValue) => {
+      let start = 0;
+      try {
+        start = startValue.trim() ? parseWhen(startValue) : 0;
+      } catch (err) {
+        logLine(`✖ ${err.message}`);
+        return;
+      }
+      openInput('End at (same formats, empty = no end)', '', (endValue) => {
+        let end = 0;
+        try {
+          end = endValue.trim() ? parseWhen(endValue) : 0;
+        } catch (err) {
+          logLine(`✖ ${err.message}`);
+          return;
+        }
+        item.start = start;
+        item.end = end;
+        if (['ready', 'waiting', 'failed'].includes(item.status)) {
+          item.status = start && start > Date.now() ? 'waiting' : 'ready';
+        }
+        item.armed = true;
+        item.error = null;
+        logLine(
+          `◷ ${baseName(item.outDir)} scheduled: start ${
+            start ? formatStamp(start) : 'now'
+          }${end ? ` · end ${formatStamp(end)}` : ''}`,
+        );
+        requestRender();
+      });
+    });
+  }
+
+  function downloadSelected() {
+    const item = cur();
+    if (!item) return;
+    if (item.status === 'downloading' || item.status === 'done') {
+      logLine(`${baseName(item.outDir)} is already ${item.status}`);
+      return;
+    }
+    item.armed = true;
+    item.start = 0;
+    if (item.status === 'failed' || item.status === 'cancelled' || item.status === 'skipped') {
+      item.status = 'ready';
+      item.error = null;
+    }
+    requestRender();
+  }
+
+  const AUDIO_FORMATS = ['mp3', 'm4a', 'opus', 'flac'];
+
+  function setFormat(item, format) {
+    if (!item?.source) {
+      logLine('wait for the link to finish inspecting');
+      return;
+    }
+    if (!item.source.formats?.includes(format)) {
+      logLine(`${baseName(item.outDir)} has no ${formatLabel(format)} option`);
+      return;
+    }
+    item.choice.format = format;
+    if (AUDIO_FORMATS.includes(format)) {
+      item.choice.qualityId = '';
+    } else if (!item.choice.qualityId) {
+      item.choice.qualityId = item.source.qualities[0]?.id || 'best';
+    }
+    logLine(
+      `${baseName(item.outDir)} → ${formatLabel(format)}${
+        item.choice.qualityId ? ` · ${item.choice.qualityId}` : ' · audio'
+      }`,
+    );
+    requestRender();
+  }
+
+  function focusFormatList() {
+    const item = cur();
+    if (item?.source?.formats?.length) {
+      focus = 'format';
+      requestRender();
+    }
+  }
+
+  function downloadAll() {
+    for (const item of items) {
+      if (['downloading', 'done'].includes(item.status)) continue;
+      item.armed = true;
+      item.start = 0;
+      if (['failed', 'cancelled', 'skipped'].includes(item.status)) {
+        item.status = 'ready';
+        item.error = null;
+      }
+    }
+    logLine('▸ all items armed');
+    requestRender();
+  }
+
+  function removeSelected() {
+    const item = cur();
+    if (!item) return;
+    if (running.has(item)) {
+      item.controller?.abort();
+      logLine(`– ${baseName(item.outDir)} cancelled and removed`);
+    } else {
+      logLine(`– ${baseName(item.outDir)} removed`);
+    }
+    items.splice(items.indexOf(item), 1);
+    if (selected >= items.length) selected = Math.max(0, items.length - 1);
+    requestRender();
+  }
+
+  function retrySelected() {
+    const item = cur();
+    if (!item || item.status !== 'failed') {
+      logLine('retry: select a failed item');
+      return;
+    }
+    item.status = 'ready';
+    item.error = null;
+    item.armed = true;
+    requestRender();
+  }
+
+  function telegramSelected() {
+    const item = cur();
+    if (!item?.source) {
+      logLine('telegram: wait for the link to be inspected');
+      return;
+    }
+    if (!canHandoffSource(item.source)) {
+      logLine('telegram: only YouTube video/playlist links can be handed off');
+      return;
+    }
+    const deepLink = telegramDeepLink(item.source.url);
+    const copied = copyToClipboard(item.source.url);
+    const opened = openExternal(deepLink);
+    logLine(
+      `→ @MegaSaverBot ${copied ? 'link copied' : 'link ready'} · ${
+        opened ? 'Telegram opened' : `open ${deepLink}`
+      }`,
+    );
+    requestRender();
+  }
+
+  function move(dir) {
+    const clamp = (v, max) => Math.max(0, Math.min(v, max));
+    if (focus === 'queue') {
+      if (!items.length) return;
+      selected = clamp(selected + dir, items.length - 1);
+    } else {
+      const item = cur();
+      if (!item) return;
+      if (focus === 'format' && item.source?.formats?.length) {
+        item.selFormat = clamp(item.selFormat + dir, item.source.formats.length - 1);
+      } else if (focus === 'quality' && item.source?.qualities?.length) {
+        item.selQuality = clamp(item.selQuality + dir, item.source.qualities.length - 1);
+      } else if (focus === 'chapters' && item.chapters.length) {
+        item.selChapter = clamp(item.selChapter + dir, item.chapters.length - 1);
+      }
+    }
+    requestRender();
+  }
+
+  const FOCUS_ORDER = ['queue', 'format', 'quality', 'chapters'];
+
+  function cycleFocus() {
+    const item = cur();
+    let i = FOCUS_ORDER.indexOf(focus);
+    for (let step = 0; step < FOCUS_ORDER.length; step += 1) {
+      i = (i + 1) % FOCUS_ORDER.length;
+      const candidate = FOCUS_ORDER[i];
+      if (candidate === 'queue') break;
+      if (candidate === 'format' && item?.source?.formats?.length) break;
+      if (candidate === 'quality' && item?.source?.qualities?.length) break;
+      if (candidate === 'chapters' && item?.chapters?.length) break;
+    }
+    focus = FOCUS_ORDER[i];
+    requestRender();
+  }
+
+  function activate() {
+    const item = cur();
+    if (focus === 'queue') {
+      downloadSelected();
+      return;
+    }
+    if (!item) return;
+    if (focus === 'format' && item.source?.formats?.length) {
+      const format = item.source.formats[item.selFormat];
+      item.choice.format = format;
+      if (['mp3', 'm4a', 'opus', 'flac'].includes(format)) item.choice.qualityId = '';
+      logLine(`format → ${formatLabel(format)}`);
+    } else if (focus === 'quality' && item.source?.qualities?.length) {
+      item.choice.qualityId = item.source.qualities[item.selQuality].id;
+      logLine(`quality → ${item.choice.qualityId}`);
+    } else if (focus === 'chapters' && item.chapters.length) {
+      enqueueChapter(item, item.selChapter);
+    }
+    requestRender();
+  }
+
+  function overlayKey(str, key) {
+    if (overlay.type === 'help') {
+      if (
+        ['escape', 'q', 'return', 'enter'].includes(key?.name) ||
+        str === 'q' ||
+        str === '?'
+      ) {
+        overlay = null;
+        requestRender();
+      }
+      return;
+    }
+    if (key?.name === 'escape') {
+      overlay = null;
+      requestRender();
+      return;
+    }
+    if (key?.name === 'return' || key?.name === 'enter') {
+      const { value, onSubmit } = overlay;
+      overlay = null;
+      onSubmit(value);
+      requestRender();
+      return;
+    }
+    if (key?.name === 'backspace' || str === '\b' || str === '\x7f') {
+      overlay.value = overlay.value.slice(0, -1);
+      requestRender();
+      return;
+    }
+    if (str && str.length === 1 && str >= ' ' && !key?.ctrl && !key?.meta) {
+      overlay.value += str;
+      requestRender();
+    }
+  }
+
+  function onKey(str, key) {
+    if (overlay) {
+      overlayKey(str, key);
+      return;
+    }
+    if (key?.name === '_resize') {
+      render();
+      return;
+    }
+    if (key?.ctrl && key.name === 'c') {
+      quit();
+      return;
+    }
+    switch (key?.name) {
+      case 'up':
+        move(-1);
+        return;
+      case 'down':
+        move(1);
+        return;
+      case 'tab':
+        cycleFocus();
+        return;
+      case 'return':
+      case 'enter':
+        activate();
+        return;
+      case 'escape':
+        if (focus !== 'queue') {
+          focus = 'queue';
+          requestRender();
+        }
+        return;
+      default:
+        break;
+    }
+    switch (str) {
+      case 'k':
+        move(-1);
+        break;
+      case 'j':
+        move(1);
+        break;
+      case 'q':
+        quit();
+        break;
+      case '?':
+        overlay = { type: 'help' };
+        requestRender();
+        break;
+      case 'a':
+        openInput('Link to add', '', (value) => {
+          const url = String(value || '').trim();
+          if (url) addItem(url);
+        });
+        break;
+      case 'd':
+        downloadSelected();
+        break;
+      case 'D':
+        downloadAll();
+        break;
+      case 'v':
+        setFormat(cur(), 'mp4');
+        break;
+      case 'm':
+        setFormat(cur(), 'mp3');
+        break;
+      case 'f':
+        focusFormatList();
+        break;
+      case 's':
+        scheduleSelected();
+        break;
+      case 'o': {
+        const item = cur();
+        if (!item) break;
+        if (running.has(item)) {
+          logLine('cannot change the directory while downloading');
+          break;
+        }
+        openInput('Output directory', item.outDir, (value) => {
+          const next = String(value || '').trim();
+          if (next) {
+            item.outDir = path.resolve(expandHome(next));
+            logLine(`→ ${item.outDir}`);
+          }
+          requestRender();
+        });
+        break;
+      }
+      case 'c':
+        loadChapters(cur());
+        break;
+      case 't':
+        telegramSelected();
+        break;
+      case 'x':
+        removeSelected();
+        break;
+      case 'r':
+        retrySelected();
+        break;
+      case 'p':
+        paused = !paused;
+        logLine(paused ? '‖ dispatcher paused' : '▶ dispatcher running');
+        requestRender();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function detailLines(width, maxRows) {
+    const item = cur();
+    if (!item) return [paint('dim', 'no items yet — press a to add a link')];
+    const rows = [];
+    const choice = item.choice || { format: '', qualityId: '', bitrate: '' };
+    const audioOnly = AUDIO_FORMATS.includes(choice.format);
+
+    rows.push(
+      item.source
+        ? `${kindLabel(item.source)} · ${truncate(item.source.title || item.url, width)}`
+        : paint('dim', 'inspecting link…'),
+    );
+    rows.push(paint('dim', truncate(item.url, width)));
+    rows.push(`→ ${truncate(item.outDir, width)}`);
+    rows.push(
+      paint(
+        'dim',
+        `start ${item.start ? formatStamp(item.start) : 'now'} · end ${
+          item.end ? formatStamp(item.end) : '—'
+        }${item.armed ? '' : ' · not armed (d to arm)'}`,
+      ),
+    );
+    const choiceParts = [`format ${formatLabel(choice.format) || '—'}`];
+    if (!audioOnly && choice.qualityId) choiceParts.push(`quality ${choice.qualityId}`);
+    if (choice.bitrate && item.source?.kind === 'spotify') choiceParts.push(choice.bitrate);
+    rows.push(choiceParts.join(' · '));
+    rows.push(
+      paint(
+        'dim',
+        'Tab focus lists · ↑↓/jk move · Enter apply · v video · m audio',
+      ),
+    );
+    rows.push('');
+
+    const listRows = Math.max(2, maxRows - 10);
+    const colW = Math.max(14, Math.floor(width / 2) - 2);
+    const fmtCol = [];
+    const qualCol = [];
+
+    if (item.source?.formats?.length) {
+      fmtCol.push(
+        focus === 'format'
+          ? paint('amber', '▸ FORMAT ◂  (Enter applies)')
+          : paint('dim', 'FORMAT'),
+      );
+      const { offset, count } = scrollWindow(item.source.formats.length, item.selFormat, listRows);
+      item.source.formats.slice(offset, offset + count).forEach((format, i) => {
+        const index = offset + i;
+        const cursor = focus === 'format' && index === item.selFormat ? '▸' : ' ';
+        const mark = choice.format === format ? '●' : ' ';
+        fmtCol.push(`${cursor}${mark} ${formatLabel(format)}`);
+      });
+    }
+    if (item.source?.qualities?.length) {
+      if (audioOnly) {
+        qualCol.push(paint('dim', 'QUALITY'));
+        qualCol.push(paint('dim', '(audio format — no tiers)'));
+      } else {
+        qualCol.push(
+          focus === 'quality'
+            ? paint('amber', '▸ QUALITY ◂  (Enter applies)')
+            : paint('dim', 'QUALITY'),
+        );
+        const { offset, count } = scrollWindow(item.source.qualities.length, item.selQuality, listRows);
+        item.source.qualities.slice(offset, offset + count).forEach((quality, i) => {
+          const index = offset + i;
+          const cursor = focus === 'quality' && index === item.selQuality ? '▸' : ' ';
+          const mark = choice.qualityId === quality.id ? '●' : ' ';
+          qualCol.push(`${cursor}${mark} ${quality.label}${quality.detail ? ` ${quality.detail}` : ''}`);
+        });
+      }
+    }
+    const zipRows = Math.max(fmtCol.length, qualCol.length);
+    for (let i = 0; i < zipRows; i += 1) {
+      rows.push(`${pad(fmtCol[i] || '', colW)}${qualCol[i] || ''}`);
+    }
+
+    rows.push('');
+    if (item.chapters.length) {
+      rows.push(
+        focus === 'chapters'
+          ? paint('amber', '▸ CHAPTERS ◂  (Enter queues one)')
+          : paint('dim', 'CHAPTERS'),
+      );
+      const room = Math.max(1, maxRows - rows.length);
+      const { offset, count } = scrollWindow(item.chapters.length, item.selChapter, room);
+      for (let i = offset; i < offset + count; i += 1) {
+        const chapter = item.chapters[i];
+        const cursor = focus === 'chapters' && i === item.selChapter ? '▸' : ' ';
+        const mark = item.chapter?.title === chapter.title ? '●' : ' ';
+        rows.push(`${cursor}${mark} ${clock(chapter.start)} ${truncate(chapter.title, width - 12)}`);
+      }
+    } else {
+      rows.push(paint('dim', 'chapters: press c to load (YouTube videos)'));
+    }
+    return rows;
+  }
+
+  function statusBar(width) {
+    const leftRaw = `◼ ${running.size}/${items.length} · ${jobsCap} jobs${
+      paused ? ' · paused' : ''
+    } · yt-dlp ${
+      nativeInfo.checking ? '…' : nativeInfo.available ? '✓' : '✕'
+    } · spotDL ${nativeInfo.checking ? '…' : nativeInfo.spotdl ? '✓' : '✕'}${
+      endAtMs ? ` · ends ${formatStamp(endAtMs)}` : ''
+    }`;
+    const keysRaw =
+      'a add · d dl · D all · v video · m audio · s sched · c chap · ? keys · q quit';
+    const left = paint(
+      'dim',
+      truncate(leftRaw, Math.max(8, width - keysRaw.length - 2)),
+    );
+    const gap = Math.max(1, width - visibleLength(left) - keysRaw.length);
+    return `${left}${' '.repeat(gap)}${paint('amber', keysRaw)}`;
+  }
+
+  function centered(lines, width, height, title = 'Stream Save') {
+    const boxW = Math.min(
+      Math.max(...lines.map((l) => visibleLength(l))) + 4,
+      width - 2,
+    );
+    const boxH = Math.min(lines.length + 2, height - 1);
+    const block = boxLines({ title, lines, width: boxW, height: boxH, focused: true });
+    const leftPad = ' '.repeat(Math.max(0, Math.floor((width - boxW) / 2)));
+    const topPad = Math.max(0, Math.floor((height - boxH) / 2));
+    const out = [];
+    for (let i = 0; i < topPad; i += 1) out.push('');
+    for (const row of block) out.push(`${leftPad}${row}`);
+    return out;
+  }
+
+  function render() {
+    if (!screen.active) return;
+    const W = screen.width;
+    const H = screen.height;
+    if (overlay?.type === 'help') {
+      screen.frame(centered(KEYBINDINGS, W, H).join('\n'));
+      return;
+    }
+    if (overlay?.type === 'input') {
+      const lines = [
+        paint('dim', 'Enter confirms · Esc cancels'),
+        '',
+        `> ${overlay.value}█`,
+      ];
+      screen.frame(centered(lines, W, H, overlay.title).join('\n'));
+      return;
+    }
+    if (H < 12 || W < 48) {
+      screen.frame(paint('dim', 'terminal too small for the TUI — widen the window'));
+      return;
+    }
+
+    const content = Math.min(W - 2, 116);
+    const gutter = ' '.repeat(Math.max(0, Math.floor((W - content) / 2)));
+    const logRows = Math.min(6, Math.max(3, H - 14));
+    const rest = H - logRows - 1;
+    const queueH = Math.min(
+      Math.max(items.length + 2, 4),
+      Math.max(4, Math.floor(rest * 0.42)),
+    );
+    const detailH = Math.max(5, rest - queueH);
+
+    const qLines = [];
+    if (!items.length) {
+      qLines.push(paint('dim', 'queue empty — press a to add a link'));
+    } else {
+      const { offset, count } = scrollWindow(items.length, selected, queueH - 2);
+      for (let i = offset; i < offset + count; i += 1) {
+        const cursor = i === selected && focus === 'queue' ? '▸' : ' ';
+        qLines.push(`${cursor}${describeItem(items[i], content - 6)}`);
+      }
+      if (items.length > count) {
+        qLines.push(paint('dim', `  … ${items.length - count} more (j/k to scroll)`));
+      }
+    }
+
+    const shown = log.slice(-Math.max(1, logRows - 2));
+    const lines = [
+      ...boxLines({
+        title: `queue · ${running.size} running`,
+        lines: qLines,
+        width: content,
+        height: queueH,
+        focused: focus === 'queue',
+      }),
+      ...boxLines({
+        title: `details · focus: ${focus} (Tab)`,
+        lines: detailLines(content - 2, detailH - 2),
+        width: content,
+        height: detailH,
+        focused: focus !== 'queue',
+      }),
+      ...boxLines({
+        title: 'log',
+        lines: shown,
+        width: content,
+        height: logRows,
+      }),
+    ];
+    lines.push(statusBar(content));
+
+    screen.frame(lines.map((l) => `${gutter}${l}`).join('\n'));
+  }
+
+  return new Promise((resolve) => {
+    finish = (code) => {
+      exitCode = code;
+      resolve(code);
+    };
+    screen.keyHandler = onKey;
+    screen.enter();
+    signal?.addEventListener('abort', () => quit(), { once: true });
+
+    logLine('checking native tools…');
+    render();
+
+    (async () => {
+      nativeInfo = await safeNativeCheck(native);
+      if (stopping) return;
+      runJob = createQueueJobRunner({ opts, native, fetchImpl, headers, nativeInfo });
+      logLine(
+        `native tools ready · yt-dlp ${nativeInfo.available ? '✓' : '✕'} · spotDL ${
+          nativeInfo.spotdl ? '✓' : '✕'
+        }${nativeInfo.spotdlVersion ? ` · ${nativeInfo.spotdlVersion}` : ''}`,
+      );
+
+      if (opts.queue || opts.urls.length) {
+        const entries = parseQueueEntries({ urls: opts.urls, queueFile: opts.queue });
+        const prepared = prepareQueue(entries, {
+          baseDir,
+          startAt: globalStartMs,
+          endAt: endAtMs,
+        });
+        for (const entry of prepared) {
+          addItem(entry.url, {
+            outDir: entry.outDir,
+            start: entry.start,
+            end: entry.end,
+          });
+        }
+        logLine(
+          `seeded ${prepared.length} item${prepared.length === 1 ? '' : 's'} from the command line`,
+        );
+      } else {
+        logLine('press a to add a link, ? for key bindings');
+        if (!overlay) {
+          openInput('Link to add', '', (value) => {
+            const url = String(value || '').trim();
+            if (url) addItem(url);
+          });
+        }
+      }
+
+      tickTimer = setInterval(tick, 250);
+      requestRender();
+    })();
+  });
+}

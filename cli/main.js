@@ -18,7 +18,7 @@ import {
   pickFormat,
   pickSpotifyBitrate,
 } from '../engine/source.js';
-import { downloadHls, inspectPlaylist } from '../engine/hls.js';
+import { downloadHls } from '../engine/hls.js';
 import {
   openProgressive,
   suggestProgressiveFilename,
@@ -29,11 +29,27 @@ import {
   formatBitrate,
   formatDuration,
 } from '../engine/format.js';
-import { estimateHlsBytes } from '../lib/size.js';
 import { parseChapterDescription } from '../lib/chapters.js';
 import { canHandoffSource, telegramDeepLink } from '../lib/telegram.js';
 import { parseArgs } from './args.js';
 import { copyToClipboard, openExternal } from './telegram.js';
+import {
+  parseQueueEntries,
+  prepareQueue,
+  runQueue,
+  QueueView,
+  printSchedule,
+  printQueueSummary,
+} from './queue.js';
+import { parseWhen, formatStamp, formatUntil } from './schedule.js';
+import { runTuiApp } from './app.js';
+import {
+  createQueueJobRunner,
+  safeNativeCheck,
+  inspectSelectedHls,
+  sanitizeBase,
+  hlsExtension,
+} from './jobs.js';
 import {
   createPrompter,
   ProgressBar,
@@ -44,19 +60,8 @@ import {
   printHelp,
   paint,
   sourceHeading,
+  FORMAT_LABELS,
 } from './tui.js';
-
-const FORMAT_LABELS = {
-  mp4: 'MP4 (video)',
-  m4a: 'M4A (audio)',
-  ts: 'MPEG-TS',
-  mp3: 'MP3 (audio)',
-  webm: 'WebM',
-  opus: 'Opus',
-  flac: 'FLAC',
-  aac: 'AAC',
-  bin: 'Binary',
-};
 
 /**
  * Inject a Referer (or other headers) into every engine fetch.
@@ -70,34 +75,6 @@ function makeFetch(headers = {}) {
       ...init,
       headers: { ...headers, ...(init.headers || {}) },
     });
-}
-
-/**
- * @param {string} title
- */
-function sanitizeBase(title) {
-  return (
-    String(title || 'video')
-      .replace(/[\\/:*?"<>|]+/g, '_')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 90) || 'video'
-  );
-}
-
-/**
- * @param {object} source
- * @param {string} format
- */
-function hlsExtension(source, format) {
-  if (source.segmentFormat === 'ts') return 'ts';
-  if (source.segmentFormat === 'fmp4') {
-    return format === 'm4a' || format === 'mp3' ? 'm4a' : 'mp4';
-  }
-  if (format === 'ts') return 'ts';
-  if (format === 'mp4') return 'mp4';
-  if (format === 'm4a' || format === 'mp3') return 'm4a';
-  return 'bin';
 }
 
 /**
@@ -289,25 +266,6 @@ async function chooseSpotify(source, opts, prompter, canPrompt) {
     qualityId: '',
     downloadPlaylist: false,
     bitrate: bitrate?.id || '128k',
-  };
-}
-
-/**
- * @param {object} source
- * @param {object} quality
- * @param {typeof fetch} fetchImpl
- */
-async function inspectSelectedHls(source, quality, fetchImpl, signal) {
-  if (source.type === 'master' && quality?.id && quality.id !== 'auto') {
-    const info = await inspectPlaylist(quality.id, fetchImpl, signal);
-    const duration = info.durationApprox || 0;
-    const size = estimateHlsBytes(quality.bandwidth, duration);
-    return { info, duration, size };
-  }
-  return {
-    info: null,
-    duration: source.duration || 0,
-    size: 0,
   };
 }
 
@@ -510,6 +468,15 @@ async function runNative(options) {
       );
     }
 
+    if (Number(meta.formatCount) === 0) {
+      throw new Error(
+        'yt-dlp found no downloadable formats for this video. Metadata and ' +
+          'chapters were read, but the media itself is not available from this ' +
+          'network — usually a region/rights-holder block. Try --proxy or a VPN, ' +
+          'the Telegram handoff, or another video.',
+      );
+    }
+
     if (opts.chapters || opts.chapter) {
       if (chapters.length < 2) {
         throw new Error('No chapters were detected for this video.');
@@ -676,6 +643,70 @@ async function runNative(options) {
 }
 
 /**
+ * Queue mode: multiple URLs / a queue file, parallel jobs, scheduled windows.
+ * @param {ReturnType<typeof parseArgs>} opts
+ * @param {object} deps
+ */
+async function runQueueMode(opts, { prompter, native, fetchImpl, headers, signal }) {
+  const entries = parseQueueEntries({ urls: opts.urls, queueFile: opts.queue });
+  const startAtMs = opts.startAt ? parseWhen(opts.startAt) : 0;
+  const endAtMs = opts.endAt ? parseWhen(opts.endAt) : 0;
+  const prepared = prepareQueue(entries, {
+    baseDir: opts.outDir || '~/Downloads',
+    startAt: startAtMs,
+    endAt: endAtMs,
+  });
+
+  printSchedule(prepared, { nowMs: Date.now(), jobs: opts.jobs });
+
+  if (opts.interactive && !opts.yes) {
+    const ok = await prompter.confirm(
+      `Start ${prepared.length} download${prepared.length === 1 ? '' : 's'} (${opts.jobs} in parallel)?`,
+    );
+    if (!ok) return 130;
+  } else if (!opts.yes) {
+    throw new Error('Refusing to download without --yes in non-interactive mode');
+  }
+
+  const nativeInfo = await safeNativeCheck(native);
+  if (nativeInfo.version || nativeInfo.spotdlVersion) {
+    process.stderr.write(
+      `  ${paint(
+        'dim',
+        `native  yt-dlp ${nativeInfo.version || 'ready'} · spotDL ${
+          nativeInfo.spotdlVersion || 'not installed'
+        } · ffmpeg ${nativeInfo.ffmpeg ? 'ready' : 'missing'} · js ${
+          nativeInfo.jsRuntime || 'missing'
+        }`,
+      )}\n`,
+    );
+  }
+
+  const runJob = createQueueJobRunner({ opts, native, fetchImpl, headers, nativeInfo });
+  const view = new QueueView({ interactive: opts.interactive && !opts.json });
+  for (const entry of prepared) {
+    view.label(entry.index, entry.url, entry.outDir);
+  }
+
+  let summary;
+  try {
+    summary = await runQueue(prepared, {
+      jobs: opts.jobs,
+      endAt: endAtMs,
+      signal,
+      runJob,
+      onEvent: (event) => view.update(event),
+    });
+  } finally {
+    view.close();
+  }
+
+  printQueueSummary(summary, opts.json);
+  if (summary.tally.failed > 0) process.exitCode = 1;
+  return signal.aborted ? 130 : 0;
+}
+
+/**
  * Copy a YouTube page URL and open @MegaSaverBot for a manual Telegram handoff.
  * The bot downloads server-side; no local file is produced.
  * @param {object} source
@@ -737,7 +768,14 @@ export async function main(argv = process.argv.slice(2)) {
     return 0;
   }
 
-  const prompter = createPrompter();
+  // The prompter owns a terminal-mode readline interface that would redraw
+  // every keypress over the TUI's raw-mode screen, so it is created only for
+  // the classic flows.
+  let prompter = null;
+  const getPrompter = () => {
+    if (!prompter) prompter = createPrompter();
+    return prompter;
+  };
   const controller = new AbortController();
   const onSigint = () => {
     process.stderr.write('\n');
@@ -750,11 +788,50 @@ export async function main(argv = process.argv.slice(2)) {
   const fetchImpl = makeFetch(headers);
 
   try {
+    const wantsTui =
+      opts.interactive &&
+      !opts.json &&
+      !opts.list &&
+      !opts.telegram &&
+      !opts.chapters &&
+      !opts.chapter;
+    if (wantsTui) {
+      try {
+        return await runTuiApp(opts, {
+          native,
+          fetchImpl,
+          headers,
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if (
+          err?.name === 'AbortError' ||
+          /cancelled|aborted/i.test(err?.message || '')
+        ) {
+          process.stderr.write(`\n${paint('dim', 'Cancelled.')}\n`);
+          return 130;
+        }
+        process.stderr.write(
+          `${paint('amber', '!')} TUI unavailable (${err.message}); falling back to prompts.\n`,
+        );
+      }
+    }
+
+    if (opts.queue || opts.urls.length > 1) {
+      return await runQueueMode(opts, {
+        prompter: getPrompter(),
+        native,
+        fetchImpl,
+        headers,
+        signal: controller.signal,
+      });
+    }
+
     if (!opts.url) {
       if (!opts.interactive) {
         throw new Error('A media URL is required in non-interactive mode');
       }
-      opts.url = await prompter.ask('Media URL');
+      opts.url = await getPrompter().ask('Media URL');
     }
 
     const source = await inspectSource(opts.url, { fetchImpl, headers });
@@ -796,7 +873,7 @@ export async function main(argv = process.argv.slice(2)) {
       canPrompt &&
       canHandoffSource(source)
     ) {
-      const picked = await prompter.select({
+      const picked = await getPrompter().select({
         title: 'Action',
         options: [
           { id: 'download', label: 'Download locally' },
@@ -869,7 +946,7 @@ export async function main(argv = process.argv.slice(2)) {
     return 1;
   } finally {
     process.off('SIGINT', onSigint);
-    prompter.close();
+    prompter?.close();
   }
 }
 

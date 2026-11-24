@@ -346,6 +346,7 @@ def handle_metadata(payload):
         'duration': float(info.get('duration') or 0),
         'description': str(info.get('description') or ''),
         'chapters': chapters,
+        'formatCount': len(info.get('formats') or []),
     })
 
 

@@ -1,0 +1,269 @@
+/**
+ * Shared job execution for the CLI: the linear/queue flow and the full-screen
+ * TUI both run downloads through createQueueJobRunner, so native payloads,
+ * output directories, and chapter sections stay in one place.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+import {
+  inspectSource,
+  pickQuality,
+  pickSpotifyBitrate,
+} from '../engine/source.js';
+import { downloadHls, inspectPlaylist } from '../engine/hls.js';
+import {
+  openProgressive,
+  suggestProgressiveFilename,
+} from '../engine/progressive.js';
+import { estimateHlsBytes } from '../lib/size.js';
+
+/**
+ * @param {string} value
+ */
+export function expandHome(value) {
+  const raw = String(value || '');
+  if (raw === '~') return os.homedir();
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    return path.join(os.homedir(), raw.slice(2));
+  }
+  return raw;
+}
+
+/**
+ * @param {string} title
+ */
+export function sanitizeBase(title) {
+  return (
+    String(title || 'video')
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 90) || 'video'
+  );
+}
+
+/**
+ * @param {object} source
+ * @param {string} format
+ */
+export function hlsExtension(source, format) {
+  if (source.segmentFormat === 'ts') return 'ts';
+  if (source.segmentFormat === 'fmp4') {
+    return format === 'm4a' || format === 'mp3' ? 'm4a' : 'mp4';
+  }
+  if (format === 'ts') return 'ts';
+  if (format === 'mp4') return 'mp4';
+  if (format === 'm4a' || format === 'mp3') return 'm4a';
+  return 'bin';
+}
+
+/**
+ * @param {object} source
+ * @param {object} quality
+ * @param {typeof fetch} fetchImpl
+ * @param {AbortSignal} [signal]
+ */
+export async function inspectSelectedHls(source, quality, fetchImpl, signal) {
+  if (source.type === 'master' && quality?.id && quality.id !== 'auto') {
+    const info = await inspectPlaylist(quality.id, fetchImpl, signal);
+    const duration = info.durationApprox || 0;
+    const size = estimateHlsBytes(quality.bandwidth, duration);
+    return { info, duration, size };
+  }
+  return {
+    info: null,
+    duration: source.duration || 0,
+    size: 0,
+  };
+}
+
+/**
+ * Native availability check that never blocks a queue of direct downloads.
+ * @param {object} native
+ */
+export async function safeNativeCheck(native) {
+  try {
+    return await native.check();
+  } catch {
+    return { available: false, spotdl: false, spotdlVersion: '', ffmpeg: false };
+  }
+}
+
+/**
+ * Build the per-entry download job used by the queue scheduler and the TUI.
+ * Entry overrides (format/qualityId/bitrate/chapter/title) win over global
+ * option defaults so chapter children inherit their parent's choices.
+ *
+ * @param {object} options
+ */
+export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeInfo }) {
+  return async function runJob(entry, { signal, onProgress }) {
+    const source = await inspectSource(entry.url, { fetchImpl, headers });
+    await fs.promises.mkdir(entry.outDir, { recursive: true });
+    const jobId = `job-${entry.index ?? 0}-${Date.now()}`;
+
+    if (source.requiresNative === 'ytdlp' && !nativeInfo.available) {
+      throw new Error(
+        'yt-dlp is not available to the native bridge. Install yt-dlp/ffmpeg and re-run ./scripts/install-host.sh.',
+      );
+    }
+    if (source.requiresNative === 'spotdl' && !nativeInfo.spotdl) {
+      throw new Error(
+        'spotDL is not available. Install it with `pipx install spotdl`, then re-run ./scripts/install-host.sh.',
+      );
+    }
+
+    if (source.kind === 'spotify') {
+      const format = entry.format || opts.format || source.formats[0];
+      const hasCookies = Boolean(opts.cookies);
+      let bitrate = '128k';
+      if (entry.bitrate) {
+        bitrate = entry.bitrate;
+      } else if (format === 'flac') {
+        bitrate = 'auto';
+      } else if (opts.bitrate) {
+        bitrate =
+          pickSpotifyBitrate(source, opts.bitrate, hasCookies)?.id || '128k';
+      } else {
+        const usable = (source.bitrates || []).filter(
+          (b) => !b.requiresCookies || hasCookies,
+        );
+        if (usable.length) bitrate = usable[0].id;
+      }
+      const result = await native.downloadSpotify(
+        {
+          jobId,
+          url: source.url,
+          format,
+          bitrate,
+          outputDir: entry.outDir,
+          cookieFile: opts.cookies || '',
+          userAuth: !!opts.userAuth,
+          threads: opts.concurrency,
+          proxy: opts.proxy || '',
+        },
+        { onProgress, signal },
+      );
+      return {
+        path: result.path || entry.outDir,
+        filename: result.filename || '',
+        bytes: Number(result.bytes) || 0,
+        count: Number(result.count) || 1,
+      };
+    }
+
+    if (source.kind === 'youtube' || source.kind === 'youtube-playlist') {
+      const format = entry.format || opts.format || 'mp4';
+      if (!['mp4', 'mp3'].includes(format)) {
+        throw new Error('YouTube supports mp4 (video) and mp3 (audio)');
+      }
+      let qualityId = '';
+      if (format !== 'mp3') {
+        const quality = entry.qualityId
+          ? { id: entry.qualityId }
+          : opts.quality
+            ? pickQuality(source, opts.quality)
+            : source.qualities[0];
+        qualityId = quality?.id || 'best';
+      }
+      const chapter = entry.chapter || null;
+      const result = await native.download(
+        {
+          jobId,
+          url: source.url,
+          format,
+          quality: qualityId,
+          downloadPlaylist:
+            !chapter &&
+            (source.kind === 'youtube-playlist' || opts.playlist === true),
+          outputDir: entry.outDir,
+          proxy: opts.proxy || '',
+          ...(chapter
+            ? {
+                title: entry.title || '',
+                chapterTitle: chapter.title,
+                sectionStart: chapter.start,
+                sectionEnd: chapter.end,
+                chapterIndex: chapter.index ?? 0,
+              }
+            : {}),
+        },
+        { onProgress, signal },
+      );
+      return {
+        path: result.path || entry.outDir,
+        filename: result.filename || '',
+        bytes: Number(result.bytes) || 0,
+        count: Number(result.count) || 1,
+      };
+    }
+
+    if (source.kind === 'progressive') {
+      const opened = await openProgressive(source.url, { fetchImpl, signal });
+      if (!opened.response.body) {
+        throw new Error('The server returned no readable body');
+      }
+      const suggested = suggestProgressiveFilename(
+        source.url,
+        opened.contentType || source.contentType,
+      );
+      const outPath = path.join(entry.outDir, suggested);
+      let loaded = 0;
+      const startedAt = Date.now();
+      const counter = new Transform({
+        transform(chunk, _encoding, callback) {
+          loaded += chunk.length;
+          const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000);
+          onProgress({
+            phase: 'download',
+            loaded,
+            total: opened.sizeBytes || undefined,
+            percent: opened.sizeBytes ? (loaded / opened.sizeBytes) * 100 : 0,
+            speedBps: loaded / elapsed,
+          });
+          callback(null, chunk);
+        },
+      });
+      await pipeline(
+        Readable.fromWeb(opened.response.body),
+        counter,
+        fs.createWriteStream(outPath),
+        { signal },
+      );
+      return { path: outPath, bytes: loaded, count: 1 };
+    }
+
+    const quality = entry.qualityId
+      ? { id: entry.qualityId }
+      : opts.quality
+        ? pickQuality(source, opts.quality)
+        : source.qualities[0];
+    const format = entry.format || opts.format || source.formats[0];
+    const extension = hlsExtension(source, format);
+    const filename = `${sanitizeBase(source.title)}.${extension}`;
+    const result = await downloadHls({
+      masterUrl: source.url,
+      selectedVariantUrl: quality.id === 'auto' ? undefined : quality.id,
+      format,
+      concurrency: opts.concurrency,
+      retries: opts.retries,
+      filename,
+      onProgress,
+      fetchImpl,
+      signal,
+    });
+    const outPath = path.join(entry.outDir, result.filename);
+    await fs.promises.mkdir(entry.outDir, { recursive: true });
+    await pipeline(
+      Readable.fromWeb(result.blob.stream()),
+      fs.createWriteStream(outPath),
+      { signal },
+    );
+    return { path: outPath, bytes: result.bytes, count: 1 };
+  };
+}

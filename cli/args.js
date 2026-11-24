@@ -8,6 +8,7 @@
 export function parseArgs(argv = []) {
   const opts = {
     url: '',
+    urls: [],
     help: false,
     list: false,
     json: false,
@@ -29,6 +30,10 @@ export function parseArgs(argv = []) {
     proxy: '',
     concurrency: 6,
     retries: 3,
+    queue: '',
+    startAt: '',
+    endAt: '',
+    jobs: 2,
   };
 
   const positional = [];
@@ -136,6 +141,22 @@ export function parseArgs(argv = []) {
         }
         opts.retries = Math.round(opts.retries);
         break;
+      case '--queue':
+        opts.queue = next();
+        break;
+      case '--start-at':
+        opts.startAt = next();
+        break;
+      case '--end-at':
+        opts.endAt = next();
+        break;
+      case '--jobs':
+        opts.jobs = Number(next());
+        if (!Number.isFinite(opts.jobs) || opts.jobs < 1) {
+          throw new Error('--jobs must be a positive number');
+        }
+        opts.jobs = Math.min(8, Math.round(opts.jobs));
+        break;
       default:
         if (flag.startsWith('-')) {
           throw new Error(`Unknown option: ${flag}`);
@@ -144,9 +165,24 @@ export function parseArgs(argv = []) {
     }
   }
 
-  opts.url = positional[0] || '';
-  if (positional.length > 1) {
-    throw new Error('Only one URL can be downloaded at a time');
+  opts.urls = positional.slice();
+  opts.url = opts.urls[0] || '';
+  const isQueue = Boolean(opts.queue) || opts.urls.length > 1;
+  if (isQueue) {
+    if (opts.telegram) {
+      throw new Error('--telegram cannot be combined with a queue');
+    }
+    if (opts.chapters || opts.chapter) {
+      throw new Error('Chapter options cannot be combined with a queue');
+    }
+    if (opts.list) {
+      throw new Error('--list applies to a single URL, not a queue');
+    }
+    if (opts.out) {
+      throw new Error(
+        '--out applies to a single download; queues use per-item directories (--out-dir is the base)',
+      );
+    }
   }
   if (opts.telegram && opts.download) {
     throw new Error('Choose either --download or --telegram, not both');

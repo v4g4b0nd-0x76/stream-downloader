@@ -36,6 +36,25 @@ export function paint(code, text) {
   return `${codes[code] || ''}${text}${codes.reset}`;
 }
 
+export const FORMAT_LABELS = {
+  mp4: 'MP4 (video)',
+  m4a: 'M4A (audio)',
+  ts: 'MPEG-TS',
+  mp3: 'MP3 (audio)',
+  webm: 'WebM',
+  opus: 'Opus',
+  flac: 'FLAC',
+  aac: 'AAC',
+  bin: 'Binary',
+};
+
+/**
+ * @param {string} format
+ */
+export function formatLabel(format) {
+  return FORMAT_LABELS[format] || String(format || '').toUpperCase();
+}
+
 /**
  * @param {string} text
  */
@@ -387,9 +406,13 @@ export function printHelp() {
   const text = `
 ${paint('amber', 'Stream Save')} ${paint('dim', 'CLI / TUI')}
 
+Interactive runs open the full-screen TUI (press ? inside for key bindings);
+--no-tui keeps the classic prompt flow. Multiple URLs or --queue download in
+parallel with per-item directories and optional scheduling.
+
 Usage:
-  stream-save <url> [options]
-  npm run cli -- <url> [options]
+  stream-save [urls...] [options]
+  npm run cli -- [urls...] [options]
 
 Inspecting:
   --list                 Print source/quality table and exit
@@ -420,6 +443,13 @@ Download:
   --no-tui                     Never prompt; use defaults/flags
   -h, --help                   Show this help
 
+Queues and scheduling:
+  <url> <url> ...              Multiple URLs run as a parallel queue
+  --queue <file>               Queue file: URL [| outDir [| start [| end]]]
+  --jobs <n>                   Parallel queue downloads (default 2, max 8)
+  --start-at <time>            HH:MM, YYYY-MM-DD HH:MM, or +15m offsets
+  --end-at <time>              Stop window: cancel running, skip pending
+
 Examples:
   npm run cli -- https://cdn.example/master.m3u8
   stream-save https://cdn.example/master.m3u8 --quality 720p --format mp4 -o ./movie.mp4 -y
@@ -429,6 +459,8 @@ Examples:
   stream-save https://open.spotify.com/playlist/... -f mp3 -b 128k --out-dir ~/Downloads -y
   stream-save https://cdn.example/master.m3u8 --list
   stream-save https://cdn.example/master.m3u8 --json
+  stream-save https://a.test/v1 https://b.test/v2 --jobs 2 --out-dir ~/Downloads -y
+  stream-save --queue nightly.txt --start-at 22:30 --end-at 06:00 -y
 `;
   process.stdout.write(`${text.trimStart()}\n`);
 }

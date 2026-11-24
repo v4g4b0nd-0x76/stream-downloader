@@ -41,16 +41,21 @@ npm run cli -- https://cdn.example/master.m3u8
 npm run cli -- https://cdn.example/master.m3u8 --list
 npm run cli -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
 npm run cli -- https://www.youtube.com/watch?v=... --chapters -f mp3 --out-dir ~/Downloads -y
+npm run cli -- https://a.test/v1 https://b.test/v2 --jobs 2 --out-dir ~/Downloads -y
+npm run cli -- --queue nightly.txt --start-at 22:30 --end-at 06:00 -y
 npm run cli -- https://www.youtube.com/watch?v=... --telegram
 ```
 
 It accepts direct HLS/progressive links, YouTube videos/playlists, and Spotify
-tracks/albums/playlists/artists, with quality/bitrate choices and a live progress
-bar. YouTube/Spotify use the same Python native bridge as the extension.
+tracks/albums/playlists/artists. Interactive runs open a **full-screen TUI** —
+a queue panel with live per-item progress, format/quality/chapter lists, a
+scheduler (`s`), pause/resume (`p`), and vi-style key bindings (`?` shows them
+all). `--no-tui` keeps the classic prompt flow. YouTube/Spotify use the same
+Python native bridge as the extension.
 
-For YouTube, `--telegram` hands the page link to @MegaSaverBot instead of
-downloading locally; the bot delivers the file in Telegram. The interactive TUI
-offers the same choice before it asks for quality/format.
+For YouTube, `--telegram` (or the `t` key in the TUI) hands the page link to
+@MegaSaverBot instead of downloading locally; the bot delivers the file in
+Telegram.
 
 - [CLI guide](docs/CLI.md) — commands, TUI flow, options, examples
 - [Engine architecture](docs/ENGINE.md) — shared API, platform adapters, web-server notes
