@@ -50,7 +50,8 @@ Sign and publish via [Firefox Add-on Developer Hub](https://addons.mozilla.org/d
 
 ## YouTube playlists (yt-dlp)
 
-YouTube downloads require the optional native host plus `yt-dlp` and `ffmpeg`:
+YouTube downloads require the optional native host plus `yt-dlp`, `ffmpeg`, and a
+supported JavaScript runtime for YouTube challenge solving (`deno`, `bun`, or `node`):
 
 ```bash
 ./scripts/install-host.sh <YOUR_EXTENSION_ID>
@@ -61,6 +62,9 @@ command** button). Then reload the extension. Open a playlist page and a **YouTu
 Playlist** card appears — pick MP4 or MP3 and press **Download playlist**. Files are
 saved to `~/Downloads` as `<title> [NN].<ext>` where `NN` is the playlist position.
 The popup's gear menu shows the host status and has a **Check connection** button.
+The host auto-detects `deno`, `bun`, or `node` and passes it to yt-dlp; the status shows
+`js node`/`js deno`/`js bun`. If YouTube extraction fails, update yt-dlp and ensure the
+chosen runtime is on `PATH`, then reconnect.
 
 ## Spotify tracks, albums, playlists & artists (spotDL)
 
@@ -143,6 +147,8 @@ Disable the proxy when you are done so normal browsing is unaffected.
 | `SSLError` / `SSLEOFError` / “Cannot reach YouTube” | The native host cannot reach YouTube, so spotDL cannot match audio. Enable a proxy that can reach YouTube in Settings → Network, or use a VPN. For SOCKS5 run `pipx inject spotdl pysocks`; HTTP(S) proxies work directly. |
 | `401` / `Failed to fetch playlist` / `rootlist` | The playlist is private or tied to your Spotify account. Enable **Use Spotify account for private playlists** in Settings → Native bridge and complete the login prompt, or use a public playlist URL. |
 | `FileNotFoundError` / `youtube-cookies.txt` during audio conversion | The yt-dlp config (`~/.config/yt-dlp/config`) has a placeholder or missing `--cookies` path. Fix that line. **Check connection** now warns about missing cookie paths. |
+| `KeyError('INNERTUBE_CONTEXT')`, “Only images are available”, or “Requested format is not available” | Update yt-dlp and ensure a supported JavaScript runtime (`deno`, `bun`, or `node`) is on `PATH`. The native host auto-detects it and passes `--js-runtimes`; **Check connection** shows `js node`/`js deno`. For the spotDL-managed yt-dlp run `pipx runpip spotdl install -U yt-dlp`; for a system binary run `sudo yt-dlp -U`. Re-run `./scripts/install-host.sh <ID>` after updating the host. |
+| `Video unavailable`, `claimed content`, or `blocked it` | The rights holder blocked this video for your region. This is not a chapter/format bug; yt-dlp cannot read metadata, formats, or chapters. Use `--proxy`/a VPN in another region, the Telegram handoff (the bot’s network may work), or choose another video. |
 | 256 kbps fails or is missing | 256 kbps needs a valid YouTube Music Premium cookies file in Settings → Native bridge. Use 128 kbps while testing. |
 | spotDL downloads the wrong song | Matching is metadata-based; try a playlist or add the artist/album to the search. spotDL embeds Spotify cover/tags, not Spotify audio. |
 | Spotify Radio has no card | Spotify Radio is playback-only. Use a playlist or artist page instead. |

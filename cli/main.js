@@ -30,6 +30,7 @@ import {
   formatDuration,
 } from '../engine/format.js';
 import { estimateHlsBytes } from '../lib/size.js';
+import { parseChapterDescription } from '../lib/chapters.js';
 import { canHandoffSource, telegramDeepLink } from '../lib/telegram.js';
 import { parseArgs } from './args.js';
 import { copyToClipboard, openExternal } from './telegram.js';
@@ -474,11 +475,72 @@ async function runNative(options) {
       'dim',
       `native  yt-dlp ${info.version || 'ready'} · spotDL ${
         info.spotdlVersion || 'not installed'
-      } · ffmpeg ${info.ffmpeg ? 'ready' : 'missing'}`,
+      } · ffmpeg ${info.ffmpeg ? 'ready' : 'missing'} · js ${
+        info.jsRuntime || 'missing'
+      }`,
     )}\n`,
   );
   for (const warning of info.ytdlpWarnings || []) {
     process.stderr.write(`  ${paint('amber', '!')} ${warning}\n`);
+  }
+
+  const canPrompt = opts.interactive && !opts.json && !opts.list;
+  let chapters = [];
+  let chapterMode = 'whole';
+
+  if (source.kind === 'youtube') {
+    process.stderr.write(`  ${paint('dim', 'fetching video metadata…')}\n`);
+    const meta = await native.metadata(
+      { jobId: `cli-${Date.now()}-meta`, url: source.url, proxy: opts.proxy || '' },
+      { signal },
+    );
+    if (meta.title) source.title = meta.title;
+    if (Number(meta.duration) > 0) source.duration = Number(meta.duration);
+    chapters = (meta.chapters || [])
+      .map((chapter) => ({
+        start: Number(chapter.start) || 0,
+        end: Number(chapter.end) || 0,
+        title: String(chapter.title || '').trim(),
+      }))
+      .filter((chapter) => chapter.title && chapter.start >= 0);
+    if (chapters.length < 2) {
+      chapters = parseChapterDescription(
+        meta.description || '',
+        source.duration || 0,
+      );
+    }
+
+    if (opts.chapters || opts.chapter) {
+      if (chapters.length < 2) {
+        throw new Error('No chapters were detected for this video.');
+      }
+    }
+
+    if (opts.chapters) {
+      chapterMode = 'all';
+    } else if (opts.chapter) {
+      const n = Number(opts.chapter);
+      if (n > chapters.length) {
+        throw new Error(
+          `Chapter ${n} does not exist; this video has ${chapters.length} chapters.`,
+        );
+      }
+      chapterMode = 'single';
+    } else if (chapters.length >= 2 && canPrompt) {
+      const picked = await prompter.select({
+        title: `Chapters (${chapters.length})`,
+        options: [
+          { id: 'whole', label: 'Download the whole video' },
+          {
+            id: 'chapters',
+            label: `Download ${chapters.length} chapters separately`,
+            detail: 'separate files',
+          },
+        ],
+        defaultIndex: 0,
+      });
+      chapterMode = picked.id === 'chapters' ? 'all' : 'whole';
+    }
   }
 
   const outDir = resolveNativeOutDir(opts);
@@ -492,11 +554,69 @@ async function runNative(options) {
   }
   process.stderr.write(`  ${paint('dim', `output  ${outDir}`)}\n`);
 
-  if (opts.interactive) {
+  if (canPrompt) {
     const ok = await prompter.confirm(`Download into ${outDir}?`);
     if (!ok) return { cancelled: true };
   } else if (!opts.yes) {
     throw new Error('Refusing to download without --yes in non-interactive mode');
+  }
+
+  if (chapterMode !== 'whole') {
+    const selected =
+      chapterMode === 'single'
+        ? [chapters[Number(opts.chapter) - 1]]
+        : chapters;
+    const results = [];
+    let failed = 0;
+
+    for (let i = 0; i < selected.length; i += 1) {
+      const chapter = selected[i];
+      bar.start(`Chapter ${i + 1}/${selected.length} · ${chapter.title}`);
+      try {
+        const result = await native.download(
+          {
+            jobId: `cli-${Date.now()}-${i}`,
+            url: source.url,
+            format: choice.format,
+            quality: choice.qualityId || '',
+            downloadPlaylist: false,
+            outputDir: outDir,
+            proxy: opts.proxy || '',
+            title: source.title || '',
+            chapterTitle: chapter.title,
+            sectionStart: chapter.start,
+            sectionEnd: chapter.end,
+            chapterIndex: i,
+          },
+          { onProgress: (progress) => bar.update(progress), signal },
+        );
+        results.push(result);
+        bar.finish(`Saved ${result.filename || `chapter ${i + 1}`}`);
+      } catch (err) {
+        if (
+          err?.name === 'AbortError' ||
+          /cancelled|aborted/i.test(err?.message || '')
+        ) {
+          throw err;
+        }
+        failed += 1;
+        bar.fail(`Chapter ${i + 1} failed: ${err.message}`);
+      }
+    }
+
+    const summary = {
+      ok: failed === 0,
+      kind: 'youtube-chapters',
+      path: outDir,
+      count: results.length,
+      failed,
+      filenames: results
+        .map((result) => result.filename)
+        .filter(Boolean),
+    };
+    if (failed) process.exitCode = 1;
+    printResult(summary, opts.json);
+    return summary;
   }
 
   bar.start(
@@ -639,13 +759,27 @@ export async function main(argv = process.argv.slice(2)) {
 
     const source = await inspectSource(opts.url, { fetchImpl, headers });
 
-    if (opts.json && !opts.download && !opts.telegram) {
+    if ((opts.chapters || opts.chapter) && source.kind !== 'youtube') {
+      throw new Error(
+        'Chapter downloads are only available for a single YouTube video.',
+      );
+    }
+
+    if (
+      opts.json &&
+      !opts.download &&
+      !opts.telegram &&
+      !opts.chapters &&
+      !opts.chapter
+    ) {
       printSourceJson(source, true);
       return 0;
     }
     if (opts.list) {
       printSourceJson(source, false);
-      if (!opts.download && !opts.telegram) return 0;
+      if (!opts.download && !opts.telegram && !opts.chapters && !opts.chapter) {
+        return 0;
+      }
     }
     if (!opts.list && !opts.json) {
       printHeader(source);
@@ -654,7 +788,14 @@ export async function main(argv = process.argv.slice(2)) {
     const canPrompt = opts.interactive && !opts.list && !opts.json;
     let action = opts.telegram ? 'telegram' : 'download';
 
-    if (!opts.telegram && !opts.download && canPrompt && canHandoffSource(source)) {
+    if (
+      !opts.telegram &&
+      !opts.download &&
+      !opts.chapters &&
+      !opts.chapter &&
+      canPrompt &&
+      canHandoffSource(source)
+    ) {
       const picked = await prompter.select({
         title: 'Action',
         options: [

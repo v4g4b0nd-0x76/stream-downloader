@@ -396,4 +396,105 @@ exit 1
     assert.match(error.error, /401/);
     assert.match(error.error, /private|public playlist|user auth/i);
   });
+
+  it('downloads a timestamped chapter with an independent section file', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-chapter-'));
+    const argsFile = path.join(tmp, 'args.txt');
+    const outDir = path.join(tmp, 'downloads');
+    const fakeYtDlp = path.join(tmp, 'yt-dlp');
+    fs.writeFileSync(
+      fakeYtDlp,
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$YTDLP_ARGS_FILE"
+echo "[download] Destination: /tmp/Downloads/My Video - 00-00-12 - Intro.mp4"
+echo "[download] 100% of 1.00MiB at 1.00MiB/s ETA 00:00"
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: {
+        ...process.env,
+        YTDLP_BIN: fakeYtDlp,
+        YTDLP_ARGS_FILE: argsFile,
+      },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'download',
+        jobId: 'chapter-job',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1',
+        format: 'mp4',
+        quality: '1080p',
+        title: 'My Video',
+        chapterTitle: 'Intro',
+        sectionStart: 12,
+        sectionEnd: 83,
+        chapterIndex: 0,
+        outputDir: outDir,
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const done = await reader.waitFor((m) => m.type === 'done');
+    proc.kill();
+
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    assert.ok(args.includes('--no-playlist'));
+    assert.ok(args.includes('--download-sections'));
+    assert.equal(args[args.indexOf('--download-sections') + 1], '*00:00:12-00:01:23');
+    assert.ok(args.includes('-o'));
+    assert.equal(args[args.indexOf('-o') + 1], 'My Video - 00-00-12 - Intro.%(ext)s');
+    assert.ok(args.includes(outDir));
+    assert.ok(args.includes('https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
+    assert.equal(done.filename, 'My Video - 00-00-12 - Intro.mp4');
+  });
+
+  it('returns YouTube metadata and chapters for CLI chapter selection', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-meta-'));
+    const fakeYtDlp = path.join(tmp, 'yt-dlp');
+    fs.writeFileSync(
+      fakeYtDlp,
+      `#!/bin/sh
+cat <<'JSON'
+{"title":"Chaptered Video","duration":300,"description":"0:00 Intro\\n1:40 Middle","chapters":[{"start_time":0,"end_time":100,"title":"Intro"},{"start_time":100,"end_time":300,"title":"Middle"}]}
+JSON
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, YTDLP_BIN: fakeYtDlp },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'metadata',
+        jobId: 'meta-job',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const meta = await reader.waitFor((m) => m.type === 'metadata');
+    proc.kill();
+
+    assert.equal(meta.title, 'Chaptered Video');
+    assert.equal(meta.duration, 300);
+    assert.equal(meta.chapters.length, 2);
+    assert.equal(meta.chapters[0].title, 'Intro');
+    assert.equal(meta.chapters[1].start, 100);
+  });
 });

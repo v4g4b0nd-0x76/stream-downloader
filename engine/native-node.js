@@ -142,6 +142,10 @@ export function createNodeNativeBridge(options = {}) {
             fail(new Error('Download cancelled'));
             return;
           }
+          if (msg.type === 'metadata') {
+            finish(msg);
+            return;
+          }
           if (msg.action === 'check') {
             finish(msg);
           }
@@ -237,6 +241,14 @@ export function createNodeNativeBridge(options = {}) {
      */
     downloadSpotify: (payload, opts = {}) =>
       run({ action: 'spotify_download', ...payload }, opts),
+
+    /**
+     * Fetch YouTube metadata (title, duration, description, chapters).
+     * @param {object} payload
+     * @param {object} [opts]
+     */
+    metadata: (payload, opts = {}) =>
+      run({ action: 'metadata', ...payload }, opts),
   };
 }
 

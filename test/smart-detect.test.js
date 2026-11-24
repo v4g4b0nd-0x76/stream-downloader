@@ -212,23 +212,20 @@ describe('smart detection', () => {
 });
 
 describe('settings helpers', () => {
-  it('clamps concurrency, maxParallelDownloads, and merges proxy and downloadPlaylist', () => {
+  it('clamps concurrency, maxParallelDownloads, and merges proxy settings', () => {
     const s = mergeSettings({
       concurrency: 99,
       maxParallelDownloads: 20,
-      downloadPlaylist: true,
       proxy: { enabled: true, port: 9050 },
     });
     assert.equal(s.concurrency, 16);
     assert.equal(s.maxParallelDownloads, 8);
-    assert.equal(s.downloadPlaylist, true);
     assert.equal(s.proxy.enabled, true);
     assert.equal(s.proxy.port, 9050);
     assert.equal(s.proxy.host, '127.0.0.1');
 
     const def = mergeSettings();
     assert.equal(def.maxParallelDownloads, 2);
-    assert.equal(def.downloadPlaylist, false);
   });
 
   it('applies filename templates', () => {

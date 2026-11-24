@@ -15,6 +15,7 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **Download options** — concurrency, retries, format, filename template, live cap, save-as dialog
 - **YouTube video** — downloads video or audio through the optional yt-dlp native host
 - **YouTube playlists** — detects playlist pages (and watch pages carrying a `list` param) and downloads every item as MP4 video or MP3 audio, saved as `<title> [NN].<ext>`
+- **YouTube chapters** — detects chapters or timestamped descriptions and queues each time range as its own file, with per-chapter and download-all actions
 - **Spotify tracks / albums / playlists / artist pages** — detects Spotify pages and downloads through the optional spotDL bridge, with Spotify cover art and tags, MP3/M4A/Opus/FLAC and per-track progress
 - **Telegram handoff** — copy a page link and open @MegaSaverBot; the bot downloads server-side and sends the file in Telegram, with no local save
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
@@ -39,6 +40,7 @@ The shared engine is also available from the terminal:
 npm run cli -- https://cdn.example/master.m3u8
 npm run cli -- https://cdn.example/master.m3u8 --list
 npm run cli -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
+npm run cli -- https://www.youtube.com/watch?v=... --chapters -f mp3 --out-dir ~/Downloads -y
 npm run cli -- https://www.youtube.com/watch?v=... --telegram
 ```
 
@@ -65,21 +67,46 @@ This is the most portable approach: zero native dependencies, works on every OS,
 ## YouTube videos & playlists (yt-dlp)
 
 HLS and progressive downloads stay fully in-browser. YouTube needs the optional
-**yt-dlp native host** (yt-dlp and ffmpeg must be installed):
+**yt-dlp native host** (yt-dlp, ffmpeg, and a JavaScript runtime must be installed):
 
 1. Open the popup → gear → **Copy install cmd**, or run:
    ```bash
    ./scripts/install-host.sh <YOUR_EXTENSION_ID>
    ```
-2. Click **Check connection** — it should show the yt-dlp version.
-3. Open a YouTube playlist (or a watch page with `&list=…`). A **YouTube Playlist**
+2. Click **Check connection** — it should show the yt-dlp version and the detected
+   JavaScript runtime (`js node`, `js deno`, or `js bun`).
+3. YouTube now requires a supported JavaScript runtime for its signature/n
+   challenges. The native host auto-detects `deno`, `bun`, or `node` and passes it to
+   yt-dlp. Deno is recommended; Node works. If extraction fails, update yt-dlp
+   (`pipx upgrade spotdl` for the spotDL-managed copy, or `sudo yt-dlp -U` for a
+   system binary), then reconnect.
+4. Open a YouTube playlist (or a watch page with `&list=…`). A **YouTube Playlist**
    card appears with format **MP4 (video)** / **MP3 (audio)** and quality options.
-4. Press **Download playlist**. Items are saved to `~/Downloads` as
+5. Press **Download playlist**. Items are saved to `~/Downloads` as
    `<title> [NN].<ext>` (for example `My Song [03].mp3`), with per-item progress
    on the Queue tab.
 
-The global *Allow downloading full YouTube playlists / mixes* option still applies
-to single-video cards that carry a playlist parameter.
+Playlist and mix downloads are handled by the dedicated **YouTube Playlist** card.
+Single-video cards now always download only the selected video, even when the URL
+carries a surrounding `list` or radio parameter.
+
+### YouTube chapters
+
+If a video has official chapters or a timestamped description, the video card lists
+them. Use the download icon on one row to queue only that time range, or **Download
+all** to queue every chapter as a separate file.
+
+<p><img src="docs/screenshots/youtube-chapters.png" alt="YouTube video card with timestamped chapters and per-chapter download actions" width="360"></p>
+
+Files are saved as `<video> - HH-MM-SS - <chapter>.<ext>`, using the format and
+quality selected in the card. Accurate cuts use ffmpeg; the host adds
+`--force-keyframes-at-cuts`. At least two timestamps are required. This applies to
+YouTube videos, not playlists or Spotify. See the
+[usage guide](docs/USAGE.md#youtube-chapters).
+
+The CLI detects chapters from yt-dlp metadata and supports
+`--chapters` (all) and `--chapter <n>` (one). See the
+[CLI guide](docs/CLI.md#youtube-chapters).
 
 ## Spotify tracks, albums, playlists & artists (spotDL)
 

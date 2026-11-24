@@ -80,7 +80,6 @@ const els = {
   smart: el('opt-smart'),
   dom: el('opt-dom'),
   ytdlp: el('opt-ytdlp'),
-  playlist: el('opt-playlist'),
   spotifyCookies: el('opt-spotify-cookies'),
   spotifyUserAuth: el('opt-spotify-user-auth'),
   ytdlpStatus: el('ytdlp-status'),
@@ -211,6 +210,17 @@ function formatSize(n) {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
+function formatChapterTime(value) {
+  const total = Math.max(0, Math.floor(Number(value) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
 const hlsDurationCache = new Map();
 
 async function hlsDurationFor(url, stream) {
@@ -319,9 +329,11 @@ function buildYtDlpCommand(stream, format = 'mp4', quality = '', allowPlaylist =
     const output = spotifyOutputTemplate(stream.spotifyType);
     return `spotdl download "${stream.url}" --format ${fmt} --bitrate ${bitrate} --output "${output}"`;
   }
-  const isPlaylist = stream.kind === 'youtube-playlist' || !!stream.playlistId;
+  const isPlaylist = stream.kind === 'youtube-playlist';
   const usePlaylist = allowPlaylist || isPlaylist;
-  let targetUrl = stream.playlistUrl || stream.pageUrl || stream.url;
+  let targetUrl = isPlaylist
+    ? (stream.playlistUrl || stream.pageUrl || stream.url)
+    : (stream.pageUrl || stream.url);
   if (!usePlaylist) {
     targetUrl = cleanYoutubeWatchUrl(targetUrl, false);
   }
@@ -361,9 +373,11 @@ async function refreshYtDlpStatus() {
       if (hasYtDlp) bits.push(`yt-dlp${info.version ? ` v${info.version}` : ''}`);
       if (hasSpotDl) bits.push(`spotDL${info.spotdlVersion ? ` v${info.spotdlVersion}` : ''}`);
       if (info.ffmpeg) bits.push('ffmpeg');
+      if (info.jsRuntime) bits.push(`js ${info.jsRuntime}`);
       const missing = [];
       if (!hasYtDlp) missing.push('yt-dlp');
       if (!hasSpotDl) missing.push('spotDL');
+      if (!info.jsRuntime) missing.push('js runtime');
       if (missing.length) bits.push(`missing ${missing.join(' + ')}`);
       setText(els.ytdlpStatus, bits.join(' · '));
       const level = missing.length ? 'var(--warn)' : 'var(--ok)';
@@ -519,6 +533,14 @@ function metaLine(stream) {
     const count = stream.itemCount ? `${stream.itemCount} videos` : 'All playlist videos';
     return `${count} · saves as “Title [NN].mp4 / .mp3” · yt-dlp`;
   }
+  if (stream.kind === 'youtube') {
+    return [
+      stream.chapters?.length ? `${stream.chapters.length} chapters` : null,
+      'native yt-dlp',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
   if (stream.kind === 'progressive') {
     return (
       [stream.contentType, stream.reason].filter(Boolean).join(' · ') ||
@@ -559,6 +581,7 @@ function streamsFingerprint(streams) {
         s.description || '',
         s.nowPlaying ? 1 : 0,
         s.contentLength || 0,
+        (s.chapters || []).map((c) => `${c.start}-${c.end}:${c.title}`).join('|'),
         s.downloadable,
       ].join(':'),
     )
@@ -891,6 +914,79 @@ function renderStreams(force = false) {
 
     updateSize().catch(() => {});
 
+    const chaptersEl = $('.stream-chapters', node);
+    const chaptersCountEl = $('.stream-chapters-count', node);
+    const chaptersAllBtn = $('.btn-chapters-all', node);
+    const chapterListEl = $('.stream-chapter-list', node);
+    const chapters = Array.isArray(stream.chapters) ? stream.chapters : [];
+    if (chaptersEl && chapters.length >= 2 && stream.kind === 'youtube') {
+      chaptersEl.hidden = false;
+      if (chaptersCountEl) chaptersCountEl.textContent = String(chapters.length);
+      if (chapterListEl) {
+        chapterListEl.innerHTML = '';
+        chapters.forEach((chapter, index) => {
+          const item = document.createElement('li');
+          item.className = 'stream-chapter';
+          const time = document.createElement('time');
+          time.className = 'stream-chapter-time';
+          time.textContent = formatChapterTime(chapter.start);
+          const title = document.createElement('span');
+          title.className = 'stream-chapter-title';
+          title.textContent = chapter.title;
+          title.title = chapter.title;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'stream-chapter-download';
+          btn.title = `Download ${chapter.title}`;
+          btn.setAttribute('aria-label', `Download chapter ${chapter.title}`);
+          btn.innerHTML =
+            '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 4v10" stroke-linecap="round"></path><path d="M8 11l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"></path><path d="M6 20h12" stroke-linecap="round"></path></svg>';
+          btn.addEventListener('click', async () => {
+            await enqueueDownload(stream, {
+              selectedVariantUrl: qualityEl?.value || undefined,
+              format: formatEl?.value || activeFormat,
+              errorEl,
+              chapter,
+              chapterIndex: index,
+            });
+          });
+          item.append(time, title, btn);
+          chapterListEl.appendChild(item);
+        });
+      }
+      if (chaptersAllBtn) {
+        chaptersAllBtn.addEventListener('click', async () => {
+          const label = chaptersAllBtn.textContent;
+          chaptersAllBtn.disabled = true;
+          chaptersAllBtn.textContent = 'Queueing…';
+          let queued = 0;
+          for (let i = 0; i < chapters.length; i += 1) {
+            const result = await enqueueDownload(stream, {
+              selectedVariantUrl: qualityEl?.value || undefined,
+              format: formatEl?.value || activeFormat,
+              errorEl,
+              chapter: chapters[i],
+              chapterIndex: i,
+              silent: true,
+            });
+            if (result?.ok) queued += 1;
+          }
+          chaptersAllBtn.disabled = false;
+          chaptersAllBtn.textContent = label;
+          if (queued > 0) {
+            showToast(`Queued ${queued} chapter${queued === 1 ? '' : 's'}`);
+            setStatus(`Queued ${queued} chapters — open the Queue tab`, 'is-scanning');
+            switchTab('queue');
+            await refreshQueue();
+          } else {
+            showToast('Could not queue chapters', true);
+          }
+        });
+      }
+    } else if (chaptersEl) {
+      chaptersEl.hidden = true;
+    }
+
     if (copyCmdBtn) {
       if (isYt || stream.url.startsWith('http')) {
         copyCmdBtn.hidden = false;
@@ -899,7 +995,7 @@ function renderStreams(force = false) {
             stream,
             formatEl?.value || activeFormat,
             qualityEl?.value,
-            isPlaylist || !!settings?.downloadPlaylist,
+            isPlaylist,
           );
           try {
             await navigator.clipboard.writeText(cmd);
@@ -1163,12 +1259,24 @@ async function refreshHistory() {
   }
 }
 
-async function enqueueDownload(stream, { selectedVariantUrl, format, errorEl, downloadBtn }) {
+async function enqueueDownload(
+  stream,
+  {
+    selectedVariantUrl,
+    format,
+    errorEl,
+    downloadBtn,
+    chapter = null,
+    chapterIndex = 0,
+    silent = false,
+  },
+) {
   if (errorEl) {
     errorEl.hidden = true;
     errorEl.textContent = '';
   }
   setDisabled(downloadBtn, true);
+  const isChapter = Boolean(chapter);
 
   try {
     const result = await send(MSG.ENQUEUE_DOWNLOAD, {
@@ -1178,57 +1286,74 @@ async function enqueueDownload(stream, { selectedVariantUrl, format, errorEl, do
       format,
       kind: stream.kind || (stream.parsed ? 'hls' : 'hls'),
       title: stream.title || undefined,
+      filename: isChapter ? `${stream.title || 'YouTube video'} — ${chapter.title}` : undefined,
       playlistId: stream.playlistId || undefined,
       spotifyType: stream.spotifyType || undefined,
       spotifyId: stream.spotifyId || undefined,
       coverUrl: stream.coverUrl || undefined,
       description: stream.description || undefined,
+      chapterTitle: chapter?.title || undefined,
+      sectionStart: chapter ? chapter.start : undefined,
+      sectionEnd: chapter ? chapter.end : undefined,
+      chapterIndex: isChapter ? chapterIndex : undefined,
     });
 
     const interpreted = interpretDownloadResponse(result);
 
     if (interpreted.kind === 'queued') {
-      const isPlaylist = stream.kind === 'youtube-playlist';
-      const isSpotify = stream.kind === 'spotify';
-      showToast(
-        isSpotify
-          ? `Spotify ${spotifyLabel(stream.spotifyType).toLowerCase()} queued — matching audio…`
-          : isPlaylist
-            ? 'Playlist queued — downloading all items…'
-            : 'Added to Queue — downloading full video…',
-      );
-      setStatus(
-        isSpotify
-          ? 'Spotify queued — spotDL is resolving cover, tags and audio'
-          : isPlaylist
-            ? 'Playlist queued — open the Queue tab for item progress'
-            : 'Download queued — open the Queue tab for progress',
-        'is-scanning',
-      );
-      switchTab('queue');
+      if (!silent) {
+        const isPlaylist = stream.kind === 'youtube-playlist';
+        const isSpotify = stream.kind === 'spotify';
+        showToast(
+          isChapter
+            ? `Chapter queued — ${chapter.title}`
+            : isSpotify
+              ? `Spotify ${spotifyLabel(stream.spotifyType).toLowerCase()} queued — matching audio…`
+              : isPlaylist
+                ? 'Playlist queued — downloading all items…'
+                : 'Added to Queue — downloading full video…',
+        );
+        setStatus(
+          isChapter
+            ? `Chapter queued — ${stream.title || 'YouTube video'}`
+            : isSpotify
+              ? 'Spotify queued — spotDL is resolving cover, tags and audio'
+              : isPlaylist
+                ? 'Playlist queued — open the Queue tab for item progress'
+                : 'Download queued — open the Queue tab for progress',
+          'is-scanning',
+        );
+        switchTab('queue');
+      }
       if (result.queue) {
         queueJobs = result.queue;
         renderQueue();
-      } else {
+      } else if (!silent) {
         await refreshQueue();
       }
-      return;
+      return { ok: true, ...interpreted };
     }
 
     // Immediate save path (progressive / sync) — only if filename is real
-    showToast(`Saved ${interpreted.filename}`);
-    setStatus(`Downloaded ${interpreted.filename}`);
-    switchTab('history');
-    await refreshHistory();
-    await refreshQueue();
+    if (!silent) {
+      showToast(`Saved ${interpreted.filename}`);
+      setStatus(`Downloaded ${interpreted.filename}`);
+      switchTab('history');
+      await refreshHistory();
+      await refreshQueue();
+    }
+    return { ok: true, ...interpreted };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (errorEl) {
       errorEl.hidden = false;
       errorEl.textContent = msg;
     }
-    showToast(msg, true);
-    setStatus(msg, 'is-error');
+    if (!silent) {
+      showToast(msg, true);
+      setStatus(msg, 'is-error');
+    }
+    return { ok: false, error: msg };
   } finally {
     setDisabled(downloadBtn, false);
   }
@@ -1249,7 +1374,6 @@ function fillOptionsForm(s) {
   if (els.saveAs) els.saveAs.checked = !!s.saveAs;
   if (els.highest) els.highest.checked = !!s.preferHighestQuality;
   if (els.ytdlp) els.ytdlp.checked = s.useYtDlp !== false;
-  if (els.playlist) els.playlist.checked = !!s.downloadPlaylist;
   if (els.spotifyCookies) els.spotifyCookies.value = s.spotifyCookieFile || '';
   if (els.spotifyUserAuth) els.spotifyUserAuth.checked = !!s.spotifyUserAuth;
   if (els.smart) els.smart.checked = !!s.smartDetection;
@@ -1276,7 +1400,6 @@ function readOptionsForm() {
     saveAs: !!els.saveAs?.checked,
     preferHighestQuality: !!els.highest?.checked,
     useYtDlp: !!els.ytdlp?.checked,
-    downloadPlaylist: !!els.playlist?.checked,
     spotifyCookieFile: (els.spotifyCookies?.value || '').trim(),
     spotifyUserAuth: !!els.spotifyUserAuth?.checked,
     smartDetection: !!els.smart?.checked,

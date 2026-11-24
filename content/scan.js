@@ -11,6 +11,7 @@
   const seen = new Set();
   let lastReportedVideoId = '';
   let lastReportedPlaylistId = '';
+  let lastReportedChapters = '';
   let lastReportedSpotify = '';
   let lastReportedSpotifyNow = '';
 
@@ -83,6 +84,123 @@
         itemCount: itemCount || undefined,
         pageUrl: location.href,
         playlistUrl: `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`,
+      })
+      .catch(() => {});
+  }
+
+  function parseChapterClock(value) {
+    const text = String(value || '').trim();
+    const match = text.match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$/);
+    if (!match) {
+      const seconds = Number(text);
+      return Number.isFinite(seconds) ? seconds : null;
+    }
+    const hours = match[1] ? Number(match[1]) : 0;
+    return hours * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  }
+
+  function finalizeChapters(items, duration) {
+    const sorted = items
+      .filter((item) => Number.isFinite(item.start) && item.title)
+      .sort((a, b) => a.start - b.start);
+    const unique = [];
+    const seenStarts = new Set();
+    for (const item of sorted) {
+      if (seenStarts.has(item.start)) continue;
+      seenStarts.add(item.start);
+      unique.push(item);
+    }
+    if (unique.length < 2) return [];
+    return unique.map((item, index) => ({
+      start: item.start,
+      title: item.title,
+      end:
+        unique[index + 1]?.start ||
+        (Number.isFinite(duration) && duration > item.start ? Math.round(duration) : 0),
+    }));
+  }
+
+  function parseDescriptionChapters(text, duration) {
+    const items = [];
+    const lineRe =
+      /^\s*(?:[•*\-–—]\s*)?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*(?:[-–—:]\s*)?(.+?)\s*$/;
+    for (const raw of String(text || '').split(/\r?\n/)) {
+      const match = raw.match(lineRe);
+      if (!match) continue;
+      const start =
+        (match[1] ? Number(match[1]) : 0) * 3600 +
+        Number(match[2]) * 60 +
+        Number(match[3]);
+      const title = match[4].replace(/^[-–—:]\s*/, '').trim();
+      if (!title || title.length > 200) continue;
+      if (Number.isFinite(duration) && duration > 0 && start >= duration - 1) continue;
+      items.push({ start, title });
+    }
+    return finalizeChapters(items, duration);
+  }
+
+  function parseDomChapters(duration) {
+    const items = [];
+    document.querySelectorAll('ytd-macro-markers-list-item-renderer').forEach((el) => {
+      let start = parseChapterClock(el.querySelector('#time')?.textContent || '');
+      if (start == null) {
+        const href = el.querySelector('a[href*="t="]')?.getAttribute('href') || '';
+        const match = href.match(/[?&]t=(\d+)/);
+        if (match) start = Number(match[1]);
+      }
+      const title = (
+        el.querySelector('#title')?.textContent?.trim() ||
+        el.querySelector('#details')?.textContent?.trim() ||
+        ''
+      )
+        .replace(/^[\d:\s•*\-–—]+/, '')
+        .trim();
+      if (start == null || !title) return;
+      items.push({ start, title });
+    });
+    return finalizeChapters(items, duration);
+  }
+
+  function checkYouTubeChapters() {
+    if (!location.hostname.includes('youtube.com')) return;
+    let videoId = '';
+    try {
+      const u = new URL(location.href);
+      if (u.pathname === '/watch') videoId = u.searchParams.get('v') || '';
+    } catch {
+      // ignore
+    }
+    if (!videoId) return;
+
+    const rawDuration = Number(document.querySelector('video')?.duration);
+    const duration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
+    const descriptionEl =
+      document.querySelector('#description-inline-expander') ||
+      document.querySelector('#description');
+    const description = descriptionEl?.innerText || descriptionEl?.textContent || '';
+    let chapters = parseDescriptionChapters(description, duration);
+    if (chapters.length < 2) chapters = parseDomChapters(duration);
+    if (chapters.length < 2) return;
+
+    const signature = `${videoId}:${chapters
+      .map((c) => `${c.start}-${c.end}:${c.title}`)
+      .join('|')}`;
+    if (signature === lastReportedChapters) return;
+    lastReportedChapters = signature;
+
+    const title = (
+      document.querySelector('h1.ytd-watch-metadata')?.textContent?.trim() ||
+      document.title?.replace(/ - YouTube$/i, '') ||
+      'YouTube video'
+    ).trim();
+
+    api.runtime
+      .sendMessage({
+        type: 'youtubeChaptersDetected',
+        videoId,
+        title,
+        pageUrl: location.href,
+        chapters: chapters.slice(0, 100),
       })
       .catch(() => {});
   }
@@ -236,6 +354,7 @@
 
     checkYouTubePage();
     checkYouTubePlaylistPage();
+    checkYouTubeChapters();
     checkSpotifyPage();
     checkSpotifyNowPlaying();
 

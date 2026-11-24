@@ -54,6 +54,13 @@ def resolve_ytdlp():
     override = os.environ.get("YTDLP_BIN", "").strip()
     if override and os.path.isfile(override) and os.access(override, os.X_OK):
         return override
+    spotdl_bin = resolve_spotdl()
+    if spotdl_bin:
+        sibling = os.path.join(
+            os.path.dirname(os.path.realpath(spotdl_bin)), 'yt-dlp'
+        )
+        if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+            return sibling
     return find_executable('yt-dlp') or find_executable('youtube-dl')
 
 def resolve_spotdl():
@@ -61,6 +68,13 @@ def resolve_spotdl():
     if override and os.path.isfile(override) and os.access(override, os.X_OK):
         return override
     return find_executable('spotdl')
+
+def resolve_js_runtime():
+    for name in ('deno', 'bun', 'node'):
+        path = find_executable(name)
+        if path:
+            return name, path
+    return None
 
 cached_spotdl_version = None
 
@@ -163,6 +177,7 @@ def handle_check():
     ytdlp_bin = resolve_ytdlp()
     spotdl_bin = resolve_spotdl()
     ffmpeg_bin = find_executable('ffmpeg')
+    js_runtime = resolve_js_runtime()
     if ytdlp_bin and cached_version is None:
         try:
             res = subprocess.run([ytdlp_bin, '--version', '--no-config'], capture_output=True, text=True, timeout=2)
@@ -171,6 +186,13 @@ def handle_check():
             log_debug(f"version check error: {e}")
             cached_version = "ready"
     spotdl_version = get_spotdl_version(spotdl_bin) if spotdl_bin else ''
+    warnings = ytdlp_config_warnings()
+    if ytdlp_bin and not js_runtime:
+        warnings.append(
+            'No supported JavaScript runtime (deno/bun/node) found; yt-dlp may '
+            'fail YouTube format extraction. Install Deno (recommended) or '
+            'Node, then reconnect.'
+        )
     return {
         'ok': True,
         'available': bool(ytdlp_bin),
@@ -182,8 +204,150 @@ def handle_check():
         'spotdl': bool(spotdl_bin),
         'spotdlPath': spotdl_bin or '',
         'spotdlVersion': spotdl_version or '',
-        'ytdlpWarnings': ytdlp_config_warnings(),
+        'jsRuntime': js_runtime[0] if js_runtime else '',
+        'jsRuntimePath': js_runtime[1] if js_runtime else '',
+        'ytdlpWarnings': warnings,
     }
+
+def format_section_clock(value):
+    try:
+        total = max(0, int(float(value)))
+    except (TypeError, ValueError):
+        total = 0
+    hours, rem = divmod(total, 3600)
+    minutes, seconds = divmod(rem, 60)
+    return f'{hours:02d}:{minutes:02d}:{seconds:02d}'
+
+
+def sanitize_filename(value):
+    safe = re.sub(r'[\\/:*?"<>|]+', '_', str(value or ''))
+    safe = re.sub(r'\s+', ' ', safe).strip()[:140].strip()
+    return safe.replace('%', '%%')
+
+
+def youtube_extractor_hint(text):
+    lowered = (text or '').lower()
+    if 'innertube_context' in lowered or 'extractor error has occurred' in lowered:
+        return (
+            ' YouTube extractor error: update yt-dlp with "yt-dlp -U" '
+            '("pipx runpip spotdl install -U yt-dlp" for the spotDL copy). '
+            'If it persists, install a JavaScript runtime (deno, bun, or node) '
+            'and reconnect the native host.'
+        )
+    if 'only images are available' in lowered or 'requested format is not available' in lowered:
+        return (
+            ' yt-dlp could not resolve YouTube formats. Ensure deno, bun, or node '
+            'is on PATH and update yt-dlp; the native host now passes '
+            '--js-runtimes automatically. Retry with Best/auto if formats are '
+            'still limited.'
+        )
+    if 'video unavailable' in lowered or 'blocked it' in lowered or 'claimed content' in lowered:
+        return (
+            ' This video is blocked in your region by the rights holder. '
+            'Use a proxy/VPN in another region, choose another video, or try the '
+            'Telegram handoff so a different network can attempt it.'
+        )
+    if 'sign in to confirm' in lowered or 'not a bot' in lowered:
+        return (
+            ' YouTube requested browser verification. Refresh the cookies file '
+            'referenced by your yt-dlp config, then retry.'
+        )
+    return ''
+
+
+def handle_metadata(payload):
+    job_id = payload.get('jobId', '')
+    url = (payload.get('url') or '').strip()
+    proxy = (payload.get('proxy') or '').strip()
+    ytdlp_bin = resolve_ytdlp()
+    if not ytdlp_bin:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': 'yt-dlp is not available to the native host.',
+        })
+        return
+    if not url:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': 'No URL was provided for metadata extraction.',
+        })
+        return
+
+    cmd = [
+        ytdlp_bin,
+        '--dump-single-json',
+        '--skip-download',
+        '--no-playlist',
+        '--no-warnings',
+        '--ignore-no-formats-error',
+    ]
+    js_runtime = resolve_js_runtime()
+    if js_runtime:
+        cmd.extend(['--js-runtimes', js_runtime[0]])
+    if proxy:
+        cmd.extend(['--proxy', proxy])
+    cmd.append(url)
+
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except Exception as exc:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': f'Could not extract video metadata: {exc}',
+        })
+        return
+
+    if result.returncode != 0:
+        lines = [line.strip() for line in (result.stderr or result.stdout or '').splitlines() if line.strip()]
+        error_text = lines[-1] if lines else 'yt-dlp metadata extraction failed'
+        hint = youtube_extractor_hint(error_text)
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': error_text + hint,
+        })
+        return
+
+    try:
+        info = json.loads(result.stdout)
+    except Exception as exc:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': f'Could not parse yt-dlp metadata: {exc}',
+        })
+        return
+
+    chapters = []
+    for chapter in info.get('chapters') or []:
+        try:
+            start = int(float(chapter.get('start_time')))
+            end = int(float(chapter.get('end_time')))
+        except (TypeError, ValueError):
+            continue
+        title = str(chapter.get('title') or '').strip()
+        if not title:
+            continue
+        chapters.append({'start': start, 'end': max(0, end), 'title': title})
+
+    send_message({
+        'type': 'metadata',
+        'jobId': job_id,
+        'ok': True,
+        'title': str(info.get('title') or ''),
+        'duration': float(info.get('duration') or 0),
+        'description': str(info.get('description') or ''),
+        'chapters': chapters,
+    })
+
 
 def handle_download(payload):
     job_id = payload.get('jobId', '')
@@ -221,11 +385,45 @@ def handle_download(payload):
             is_playlist = bool(parse_qs(urlparse(url).query).get('list'))
         except Exception:
             is_playlist = False
-    output_template = (
-        '%(title)s [%(playlist_index)02d].%(ext)s'
-        if is_playlist
-        else '%(title)s.%(ext)s'
-    )
+    media_title = (payload.get('title') or '').strip()
+    chapter_title = (payload.get('chapterTitle') or '').strip()
+    try:
+        section_start = (
+            int(float(payload.get('sectionStart')))
+            if payload.get('sectionStart') is not None
+            else None
+        )
+    except (TypeError, ValueError):
+        section_start = None
+    try:
+        section_end = (
+            int(float(payload.get('sectionEnd')))
+            if payload.get('sectionEnd') is not None
+            else None
+        )
+    except (TypeError, ValueError):
+        section_end = None
+    try:
+        chapter_number = int(payload.get('chapterIndex', 0)) + 1
+    except (TypeError, ValueError):
+        chapter_number = 1
+    is_section = section_start is not None
+
+    if is_section:
+        start_label = format_section_clock(section_start).replace(':', '-')
+        chapter_label = chapter_title or f'Chapter {chapter_number}'
+        safe_name = sanitize_filename(
+            ' - '.join(part for part in (media_title, start_label, chapter_label) if part)
+        )
+        if not safe_name:
+            safe_name = f'chapter-{start_label}'
+        output_template = f'{safe_name}.%(ext)s'
+    else:
+        output_template = (
+            '%(title)s [%(playlist_index)02d].%(ext)s'
+            if is_playlist
+            else '%(title)s.%(ext)s'
+        )
     cmd = [
         ytdlp_bin,
         '--newline',
@@ -259,17 +457,35 @@ def handle_download(payload):
     if ffmpeg_bin:
         cmd.extend(['--ffmpeg-location', os.path.dirname(ffmpeg_bin)])
 
+    js_runtime = resolve_js_runtime()
+    if js_runtime:
+        cmd.extend(['--js-runtimes', js_runtime[0]])
+
+    if is_section:
+        end_clock = format_section_clock(section_end) if section_end else ''
+        cmd.extend([
+            '--download-sections',
+            f'*{format_section_clock(section_start)}-{end_clock}',
+        ])
+        if ffmpeg_bin:
+            cmd.append('--force-keyframes-at-cuts')
+
     is_audio = target_format == 'mp3' or target_format == 'm4a' or quality == 'best_audio' or 'audio' in quality.lower()
 
     if is_audio:
         audio_fmt = 'mp3' if target_format == 'mp3' or target_format == 'auto' else target_format
         cmd.extend(['-x', '--audio-format', audio_fmt, '--audio-quality', '0'])
     else:
-        # Quality filter
+        # Prefer MP4/AAC when available, then fall back to any video/audio pair.
         height_match = re.search(r'(\d{3,4})p', quality)
         if height_match:
             max_h = height_match.group(1)
-            fmt = f"bv*[height<={max_h}][ext=mp4]+ba*[ext=m4a]/b[height<={max_h}][ext=mp4]/bv*[height<={max_h}]+ba/b[height<={max_h}]/best"
+            fmt = (
+                f"bv*[height<={max_h}][ext=mp4]+ba*[ext=m4a]"
+                f"/b[height<={max_h}][ext=mp4]"
+                f"/bv*[height<={max_h}]+ba/b[height<={max_h}]"
+                "/best"
+            )
         else:
             fmt = "bv*[ext=mp4]+ba*[ext=m4a]/b[ext=mp4]/bv*+ba/b"
         cmd.extend(['-f', fmt, '--merge-output-format', 'mp4'])
@@ -454,6 +670,9 @@ def handle_download(payload):
             })
         else:
             err_msg = next((l for l in reversed(output_lines) if 'error' in l.lower()), '') or (output_lines[-1] if output_lines else f"yt-dlp exited with error code {ret}")
+            hint = youtube_extractor_hint(err_msg)
+            if hint:
+                err_msg += hint
             send_message({
                 'type': 'error',
                 'jobId': job_id,
@@ -601,6 +820,10 @@ def handle_spotify_download(payload):
     ffmpeg_bin = find_executable('ffmpeg')
     if ffmpeg_bin:
         cmd.extend(['--ffmpeg', ffmpeg_bin])
+
+    js_runtime = resolve_js_runtime()
+    if js_runtime:
+        cmd.extend(['--yt-dlp-args', f'--js-runtimes {js_runtime[0]}'])
 
     proxy = (payload.get('proxy') or '').strip()
     if proxy:
@@ -847,6 +1070,9 @@ def main():
                 t.start()
             elif action == 'spotify_download':
                 t = threading.Thread(target=handle_spotify_download, args=(msg,), daemon=True)
+                t.start()
+            elif action == 'metadata':
+                t = threading.Thread(target=handle_metadata, args=(msg,), daemon=True)
                 t.start()
             elif action == 'cancel':
                 handle_cancel(msg)

@@ -309,7 +309,8 @@ async function addStream(tabId, stream) {
       (prev.parsed?.variants?.length || 0) === (next.parsed?.variants?.length || 0) &&
       (prev.parsed?.segments?.length || 0) === (next.parsed?.segments?.length || 0) &&
       (prev.playlistId || '') === (next.playlistId || '') &&
-      (prev.itemCount || 0) === (next.itemCount || 0);
+      (prev.itemCount || 0) === (next.itemCount || 0) &&
+      JSON.stringify(prev.chapters || []) === JSON.stringify(next.chapters || []);
 
     if (same) return;
     list[idx] = next;
@@ -520,6 +521,10 @@ function enqueueDownloadJob(opts) {
     coverUrl: opts.coverUrl || '',
     description: opts.description || '',
     trackCount: opts.trackCount,
+    chapterTitle: opts.chapterTitle || '',
+    sectionStart: opts.sectionStart,
+    sectionEnd: opts.sectionEnd,
+    chapterIndex: opts.chapterIndex,
     status: JobStatus.QUEUED,
     message: 'Queued — waiting to start full download…',
     trace: ['Queued — waiting to start full download…'],
@@ -672,13 +677,10 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
 
     const proxyUrl = formatProxyUrl(settings.proxy);
 
-    const isPlaylistJob = job.kind === 'youtube-playlist' || !!job.playlistId;
-    const allowPlaylist = isPlaylistJob || !!settings.downloadPlaylist;
+    const isPlaylistJob = job.kind === 'youtube-playlist';
     const targetUrl = isPlaylistJob
       ? (job.playlistUrl || job.pageUrl || url)
-      : allowPlaylist
-        ? (job.pageUrl || url)
-        : cleanYoutubeWatchUrl(job.pageUrl || url, false);
+      : cleanYoutubeWatchUrl(job.pageUrl || url, false);
 
     port.postMessage({
       action: 'download',
@@ -687,9 +689,14 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
       format,
       quality: quality || job.selectedVariantUrl || undefined,
       proxy: proxyUrl,
-      downloadPlaylist: allowPlaylist,
+      downloadPlaylist: isPlaylistJob,
       playlist: isPlaylistJob,
       playlistId: job.playlistId || '',
+      title: job.title || '',
+      chapterTitle: job.chapterTitle || '',
+      sectionStart: job.sectionStart,
+      sectionEnd: job.sectionEnd,
+      chapterIndex: job.chapterIndex,
     });
   });
 }
@@ -1502,6 +1509,32 @@ async function handleMessage(message, sender) {
       return { ok: true };
     }
 
+    case MSG.YOUTUBE_CHAPTERS_DETECTED: {
+      const fromTab = sender?.tab?.id ?? tabId;
+      if (fromTab == null) return { ok: true };
+      const { videoId, title, chapters, pageUrl } = message;
+      if (!videoId || !Array.isArray(chapters) || chapters.length < 2) return { ok: true };
+      const canonical = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+      await addStream(fromTab, {
+        url: canonical,
+        pageUrl: pageUrl || canonical,
+        tabId: fromTab,
+        detectedAt: Date.now(),
+        kind: 'youtube',
+        label: 'YouTube',
+        confidence: 0.97,
+        reason: 'youtube-chapters',
+        downloadable: true,
+        source: 'dom',
+        title: title || 'YouTube video',
+        videoId,
+        chapters,
+        availableFormats: ['mp4', 'mp3'],
+        variants: createYoutubeVariants(false),
+      });
+      return { ok: true };
+    }
+
     case MSG.SPOTIFY_MEDIA_DETECTED: {
       const fromTab = sender?.tab?.id ?? tabId;
       if (fromTab == null) return { ok: true };
@@ -1664,6 +1697,10 @@ async function handleMessage(message, sender) {
         coverUrl,
         description,
         trackCount,
+        chapterTitle,
+        sectionStart,
+        sectionEnd,
+        chapterIndex,
       } = message;
       if (!url) return { ok: false, error: 'url required' };
 
@@ -1680,6 +1717,10 @@ async function handleMessage(message, sender) {
         coverUrl: coverUrl || undefined,
         description: description || undefined,
         trackCount: trackCount || undefined,
+        chapterTitle: chapterTitle || undefined,
+        sectionStart: Number.isFinite(sectionStart) ? sectionStart : undefined,
+        sectionEnd: Number.isFinite(sectionEnd) ? sectionEnd : undefined,
+        chapterIndex: Number.isFinite(chapterIndex) ? chapterIndex : undefined,
       });
 
       // IMPORTANT: this is enqueue-only. Do NOT claim a file was saved here.

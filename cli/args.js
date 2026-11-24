@@ -13,6 +13,8 @@ export function parseArgs(argv = []) {
     json: false,
     download: false,
     telegram: false,
+    chapters: false,
+    chapter: '',
     yes: false,
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     quality: '',
@@ -66,6 +68,15 @@ export function parseArgs(argv = []) {
         break;
       case '--telegram':
         opts.telegram = true;
+        break;
+      case '--chapters':
+        opts.chapters = true;
+        break;
+      case '--chapter':
+        opts.chapter = next();
+        if (!/^\d+$/.test(opts.chapter) || Number(opts.chapter) < 1) {
+          throw new Error('--chapter must be a positive chapter number');
+        }
         break;
       case '-y':
       case '--yes':
@@ -139,6 +150,12 @@ export function parseArgs(argv = []) {
   }
   if (opts.telegram && opts.download) {
     throw new Error('Choose either --download or --telegram, not both');
+  }
+  if (opts.telegram && (opts.chapters || opts.chapter)) {
+    throw new Error('Choose either --telegram or chapter downloads, not both');
+  }
+  if (opts.chapters && opts.chapter) {
+    throw new Error('Choose either --chapters or --chapter, not both');
   }
   return opts;
 }

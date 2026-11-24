@@ -88,6 +88,44 @@ describe('CLI arguments', () => {
     );
   });
 
+  it('parses chapter downloads and rejects conflicting modes', () => {
+    const all = parseArgs([
+      'https://www.youtube.com/watch?v=abc',
+      '--chapters',
+      '--yes',
+    ]);
+    assert.equal(all.chapters, true);
+    assert.equal(all.chapter, '');
+    assert.equal(all.yes, true);
+
+    const one = parseArgs([
+      'https://www.youtube.com/watch?v=abc',
+      '--chapter',
+      '3',
+    ]);
+    assert.equal(one.chapter, '3');
+
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://www.youtube.com/watch?v=abc',
+          '--chapters',
+          '--chapter',
+          '2',
+        ]),
+      /either --chapters or --chapter/,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://www.youtube.com/watch?v=abc',
+          '--telegram',
+          '--chapters',
+        ]),
+      /either --telegram or chapter downloads/,
+    );
+  });
+
   it('rejects unknown options and missing values', () => {
     assert.throws(() => parseArgs(['https://x.test', '--bogus']), /Unknown option/);
     assert.throws(() => parseArgs(['https://x.test', '--quality']), /requires a value/);

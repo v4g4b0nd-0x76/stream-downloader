@@ -122,10 +122,6 @@
             <span>Use yt-dlp when available</span>
             <input type="checkbox" id="opt-ytdlp" checked />
           </label>
-          <label class="switch-row">
-            <span>Allow full playlists from single-video cards</span>
-            <input type="checkbox" id="opt-playlist" />
-          </label>
         </section>
 
         <section class="settings-group">
@@ -326,6 +322,16 @@
           <span class="stream-size-label">Size</span>
           <span class="stream-size-value">checking…</span>
         </p>
+        <div class="stream-chapters" hidden>
+          <div class="stream-chapters-head">
+            <span class="field-label">
+              Chapters
+              <span class="stream-chapters-count"></span>
+            </span>
+            <button type="button" class="btn btn-quiet btn-chapters-all">Download all</button>
+          </div>
+          <ol class="stream-chapter-list"></ol>
+        </div>
         <div class="stream-actions">
           <button type="button" class="btn btn-download">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">

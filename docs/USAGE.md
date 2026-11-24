@@ -105,8 +105,29 @@ popup under **Settings → Native bridge**.
 Playlist items are saved to `~/Downloads` as `<title> [NN].<ext>`, for example
 `My Song [03].mp3`. The Queue reports per-item progress.
 
-The global **Allow downloading full YouTube playlists / mixes** option still applies
-to single-video cards that carry a playlist parameter.
+Playlist and mix downloads use the dedicated **YouTube Playlist** card. Single-video
+cards now always download only the selected video, even when the URL carries a
+surrounding `list` or radio parameter.
+
+### YouTube chapters
+
+<img src="screenshots/youtube-chapters.png" alt="YouTube video card with timestamped chapters and per-chapter download actions" width="380">
+
+If a video has official chapters or a timestamped description, the video card lists
+them. Click a row's download icon to queue only that time range, or **Download all**
+to queue every chapter as a separate file.
+
+- Files are named `<video> - HH-MM-SS - <chapter>.<ext>`.
+- The format and quality controls on the card apply to each chapter job.
+- Accurate cuts use ffmpeg; the native host adds `--force-keyframes-at-cuts`.
+- At least two timestamps are required. Detection uses official chapter markers and
+  timestamp lines in the description.
+- This applies to YouTube videos. Playlists use the playlist card; Spotify is separate.
+- The CLI supports the same chapters with `--chapters` / `--chapter <n>`; see the
+  [CLI guide](CLI.md#youtube-chapters).
+- A region-blocked video (`Video unavailable`, `claimed content`, `blocked it`)
+  cannot be read, so no chapter list is available. Use a proxy/VPN, the Telegram
+  handoff, or another video.
 
 ## Spotify
 
@@ -233,8 +254,8 @@ return.
 - **Smart stream detection** enables URL/content-type heuristics.
 - **Scan page DOM** looks for player-embedded sources.
 - **Use yt-dlp when available** enables the native bridge for YouTube.
-- **Allow downloading full YouTube playlists / mixes** applies to single-video cards
-  that carry a playlist parameter.
+- Playlists and mixes are downloaded from the dedicated **YouTube Playlist** card;
+  single-video cards stay single, even with a `list`/radio parameter in the URL.
 
 ### Native bridge
 

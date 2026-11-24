@@ -104,6 +104,9 @@ without replacement. Inputs, selects, buttons, and tabs all inherit it.
 - A **Size** row shows the exact `Content-Length` for direct files, or a labeled
   estimate from HLS bandwidth × duration / Spotify bitrate × duration. The row is
   hidden for non-downloadable sources.
+- YouTube chapter rows use a 46px mono timestamp, a truncated title, and a 22px
+  download icon. The list scrolls at 168px. Chapter actions are a quiet 24px
+  **Download all** button plus one icon per row.
 - The cover art is metadata artwork, not UI chrome. Do not apply the signal accent or
   gradient overlays to it.
 

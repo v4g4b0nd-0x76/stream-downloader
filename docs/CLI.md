@@ -7,7 +7,9 @@ bitrate, and shows live progress.
 ## Requirements
 
 - Node.js 18 or newer.
-- For YouTube: `yt-dlp` and `ffmpeg` on `PATH`.
+- For YouTube: `yt-dlp`, `ffmpeg`, and a JavaScript runtime (`deno`, `bun`, or
+  `node`) on `PATH`. yt-dlp needs the runtime for YouTube signature/n challenges;
+  the native bridge detects it and passes `--js-runtimes`.
 - For Spotify: `spotdl` and `ffmpeg`. For SOCKS5, also
   `pipx inject spotdl pysocks`.
 - No npm dependencies are required for the CLI itself.
@@ -120,6 +122,36 @@ supports YouTube, Instagram, TikTok and Pinterest; Spotify and direct HLS/media
 URLs are rejected. Fully automatic delivery would need your own Telegram
 bot/server, because a terminal client cannot message a third-party bot as you.
 
+## YouTube chapters
+
+For a single YouTube video, the CLI fetches metadata and offers chapter downloads
+when timestamps are present:
+
+```text
+Chapters (2)
+  1. Download the whole video
+  2. Download 2 chapters separately  separate files
+Select [1]: 2
+
+→ Chapter 1/2 · Intro
+[████████████████████] 100% · ...
+✔ Saved Chaptered Video - 00-00-00 - Intro.mp4
+```
+
+Each chapter is downloaded as an independent yt-dlp section and saved as:
+
+```text
+<video> - HH-MM-SS - <chapter>.<ext>
+```
+
+Use official YouTube chapters or timestamp lines in the description. At least two
+timestamps are required. Accurate cuts use ffmpeg; the native host adds
+`--force-keyframes-at-cuts`.
+
+The CLI fetches metadata first, so a video that is region-blocked cannot expose
+chapters or download sections. Use `--proxy`, a VPN, or the Telegram handoff in
+that case.
+
 ## Non-interactive downloads
 
 ```bash
@@ -137,6 +169,13 @@ stream-save https://www.youtube.com/watch?v=... \
 # YouTube playlist
 stream-save https://www.youtube.com/playlist?list=... \
   --quality 720p --format mp4 --out-dir ~/Downloads --yes
+
+# YouTube chapters
+stream-save https://www.youtube.com/watch?v=... \
+  --chapters --format mp3 --out-dir ~/Downloads --yes
+
+stream-save https://www.youtube.com/watch?v=... \
+  --chapter 3 --format mp4 --out-dir ~/Downloads --yes
 
 # Send a YouTube page to @MegaSaverBot instead of saving locally
 stream-save https://www.youtube.com/watch?v=... --telegram
@@ -167,6 +206,8 @@ Options:
 | `--list` / `--json` | Inspect only |
 | `--download` | Download after `--list`/`--json` |
 | `--telegram` | Send a YouTube page link to @MegaSaverBot instead of downloading |
+| `--chapters` | Download every detected YouTube chapter separately |
+| `--chapter <n>` | Download only chapter number `n` (1-based) |
 
 For YouTube/Spotify, the native tools choose filenames from the title. `--out`
 contributes its containing directory; use `--out-dir` to be explicit.
@@ -211,14 +252,25 @@ and warnings stay on stderr.
   yt-dlp, ffmpeg, or spotDL.
 - The Telegram handoff is manual and YouTube-only; direct HLS/media and Spotify
   URLs are rejected. No local file is produced for a Telegram handoff.
+- Chapter downloads are YouTube-video-only. The CLI must fetch yt-dlp metadata
+  first, so a region-blocked video cannot expose chapters.
 
 ## Troubleshooting
 
 - `FileNotFoundError` for `youtube-cookies.txt` during audio conversion: yt-dlp
   is reading a bad `--cookies` path from `~/.config/yt-dlp/config`. Fix the path
   or remove the line. The native bridge now warns about missing cookie paths.
+- `KeyError('INNERTUBE_CONTEXT')`, “Only images are available”, or “Requested
+  format is not available”: update yt-dlp and ensure `deno`, `bun`, or `node` is
+  on `PATH`. The native bridge auto-detects the runtime; `native` status shows
+  `js node`/`js deno`. Update spotDL’s yt-dlp with
+  `pipx runpip spotdl install -U yt-dlp`.
 - YouTube blocked or SSL EOF: pass `--proxy` or use a VPN. SOCKS5 spotDL needs
   `pipx inject spotdl pysocks`.
+- `Video unavailable`, `claimed content`, or `blocked it`: the rights holder has
+  blocked the video for your region. This is not a chapter-detection bug; yt-dlp
+  cannot read metadata or sections. Use `--proxy`/a VPN in another region,
+  `--telegram` so the bot’s network can try, or choose another video.
 - Spotify 401/rootlist: private playlist; enable `--user-auth` and complete the
   Spotify login prompt.
 - 256 kbps: provide `--cookies` with a YouTube Music Premium cookies file.
