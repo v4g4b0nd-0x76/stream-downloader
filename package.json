@@ -1,6 +1,6 @@
 {
   "name": "browser-video-downloader",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Shared media download engine with a browser extension and a Node CLI/TUI",

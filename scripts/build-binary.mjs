@@ -27,7 +27,11 @@ const FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 const NPX = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 
 const run = (cmd, cmdArgs, options = {}) =>
-  execFileSync(cmd, cmdArgs, { stdio: 'inherit', ...options });
+  execFileSync(cmd, cmdArgs, {
+    stdio: 'inherit',
+    shell: process.platform === 'win32' && /\.cmd$/i.test(cmd),
+    ...options,
+  });
 
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });

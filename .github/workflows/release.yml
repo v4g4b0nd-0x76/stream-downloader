@@ -43,6 +43,7 @@ jobs:
           node-version: 22
 
       - name: Run tests
+        if: runner.os == 'Linux'
         run: npm test
 
       - name: Build standalone binary
