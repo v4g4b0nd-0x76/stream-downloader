@@ -50,6 +50,12 @@ def find_executable(name):
             return c
     return None
 
+def resolve_ffmpeg():
+    override = os.environ.get("FFMPEG_BIN", "").strip()
+    if override and os.path.isfile(override) and os.access(override, os.X_OK):
+        return override
+    return find_executable('ffmpeg')
+
 def resolve_ytdlp():
     override = os.environ.get("YTDLP_BIN", "").strip()
     if override and os.path.isfile(override) and os.access(override, os.X_OK):
@@ -75,6 +81,18 @@ def resolve_js_runtime():
         if path:
             return name, path
     return None
+
+
+def youtube_client_options(payload):
+    """Extra yt-dlp flags that make extraction look more like a browser."""
+    options = []
+    cookies_from_browser = (payload.get('cookiesFromBrowser') or '').strip()
+    player_client = (payload.get('playerClient') or '').strip()
+    if cookies_from_browser:
+        options.extend(['--cookies-from-browser', cookies_from_browser])
+    if player_client:
+        options.extend(['--extractor-args', f'youtube:player_client={player_client}'])
+    return options
 
 cached_spotdl_version = None
 
@@ -176,7 +194,7 @@ def handle_check():
     global cached_version
     ytdlp_bin = resolve_ytdlp()
     spotdl_bin = resolve_spotdl()
-    ffmpeg_bin = find_executable('ffmpeg')
+    ffmpeg_bin = resolve_ffmpeg()
     js_runtime = resolve_js_runtime()
     if ytdlp_bin and cached_version is None:
         try:
@@ -223,6 +241,47 @@ def sanitize_filename(value):
     safe = re.sub(r'[\\/:*?"<>|]+', '_', str(value or ''))
     safe = re.sub(r'\s+', ' ', safe).strip()[:140].strip()
     return safe.replace('%', '%%')
+
+
+SIZE_UNITS = {
+    'B': 1,
+    'KB': 1000,
+    'MB': 1000 ** 2,
+    'GB': 1000 ** 3,
+    'TB': 1000 ** 4,
+    'KIB': 1024,
+    'MIB': 1024 ** 2,
+    'GIB': 1024 ** 3,
+    'TIB': 1024 ** 4,
+}
+
+
+def parse_size_bytes(value):
+    match = re.match(r'^~?\s*([\d.]+)\s*([A-Za-z]+)$', str(value or '').strip())
+    if not match:
+        return 0
+    try:
+        amount = float(match.group(1))
+    except ValueError:
+        return 0
+    return int(amount * SIZE_UNITS.get(match.group(2).upper(), 0))
+
+
+def parse_speed_bps(value):
+    text = str(value or '').strip()
+    if text.endswith('/s'):
+        text = text[:-2]
+    return parse_size_bytes(text)
+
+
+def parse_eta_seconds(value):
+    parts = str(value or '').strip().split(':')
+    if not parts or not all(part.isdigit() for part in parts):
+        return 0
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return seconds
 
 
 def youtube_extractor_hint(text):
@@ -290,6 +349,7 @@ def handle_metadata(payload):
         cmd.extend(['--js-runtimes', js_runtime[0]])
     if proxy:
         cmd.extend(['--proxy', proxy])
+    cmd.extend(youtube_client_options(payload))
     cmd.append(url)
 
     try:
@@ -348,6 +408,37 @@ def handle_metadata(payload):
         'chapters': chapters,
         'formatCount': len(info.get('formats') or []),
     })
+
+
+def iter_process_lines(proc):
+    """Yield stdout lines split on both newlines and carriage returns.
+
+    yt-dlp prints normal lines with \\n, while ffmpeg (used for sectioned
+    downloads) rewrites a single progress line with \\r. Iterating the text
+    stream would buffer the whole ffmpeg progress block until exit, so read
+    raw chunks and split on either terminator.
+    """
+    fd = proc.stdout.fileno()
+    buffer = b''
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        buffer += chunk
+        while True:
+            positions = [idx for idx in (buffer.find(b'\n'), buffer.find(b'\r')) if idx != -1]
+            if not positions:
+                break
+            cut = min(positions)
+            line = buffer[:cut]
+            buffer = buffer[cut + 1:]
+            text = line.decode('utf-8', 'replace').strip()
+            if text:
+                yield text
+    if buffer:
+        text = buffer.decode('utf-8', 'replace').strip()
+        if text:
+            yield text
 
 
 def handle_download(payload):
@@ -455,13 +546,14 @@ def handle_download(payload):
     if proxy:
         cmd.extend(['--proxy', proxy])
 
-    ffmpeg_bin = find_executable('ffmpeg')
+    ffmpeg_bin = resolve_ffmpeg()
     if ffmpeg_bin:
         cmd.extend(['--ffmpeg-location', os.path.dirname(ffmpeg_bin)])
 
     js_runtime = resolve_js_runtime()
     if js_runtime:
         cmd.extend(['--js-runtimes', js_runtime[0]])
+    cmd.extend(youtube_client_options(payload))
 
     if is_section:
         end_clock = format_section_clock(section_end) if section_end else ''
@@ -511,14 +603,20 @@ def handle_download(payload):
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
+            bufsize=0,
             env=proc_env,
             preexec_fn=os.setsid if hasattr(os, 'setsid') else None,
         )
         if job_id:
             with active_lock:
                 active_processes[job_id] = proc
+
+        send_message({
+            'type': 'progress',
+            'jobId': job_id,
+            'phase': 'starting',
+            'message': 'resolving stream…',
+        })
 
         dest_filename = ""
         output_lines = []
@@ -528,11 +626,35 @@ def handle_download(payload):
         item_count = 0
         item_title = ''
 
-        progress_re = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+~?\s*(\S+)(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?')
+        progress_re = re.compile(
+            r'\[download\]\s+(\d+\.?\d*)%\s+of\s+~?\s*(\S+)'
+            r'(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?'
+            r'(?:\s+\(frag\s+(\d+)/(\d+)\))?'
+        )
+        retry_re = re.compile(
+            r'\[download\].*(?:retrying|got error|unable to download fragment|'
+            r'giving up after|connection.*reset|timed out)',
+            re.IGNORECASE,
+        )
         dest_re = re.compile(r'(?:Destination:\s+|Merging formats into\s+["\']?|Correcting container in\s+["\']?)(.+?)(?:["\']?$|\s*\()')
         already_re = re.compile(r'\[download\]\s+(.+)\s+has already been downloaded')
         item_re = re.compile(r'\[download\]\s+Downloading item\s+(\d+)\s+of\s+(\d+)')
         info_re = re.compile(r'\[info\]\s+(.+?):\s+Downloading \d+ format')
+        ffmpeg_progress_re = re.compile(
+            r'size=\s*([\d.]+\s*[kKmMgG]?i?[bB])\s+'
+            r'time=(\d+):(\d+):(\d+(?:\.\d+)?)\s+'
+            r'bitrate=\s*(\S+)\s+speed=\s*([\d.]+)x'
+        )
+        range_re = re.compile(r'time ranges?:\s*([\d.]+)-([\d.]+)')
+        sleep_re = re.compile(r'Sleeping\s+([\d.]+)\s+seconds')
+
+        section_span = (
+            float(section_end - section_start)
+            if section_end and section_start is not None and section_end > section_start
+            else 0.0
+        )
+        last_ffmpeg_size = 0
+        last_ffmpeg_at = 0.0
 
         def is_temp_filename(name):
             return bool(re.search(r'\.f\d+\.', name))
@@ -552,11 +674,73 @@ def handle_download(payload):
                 return round(min(99.0, overall), 1)
             return round(pct, 1)
 
-        for line in proc.stdout:
-            line_str = line.strip()
-            if not line_str:
-                continue
+        for line_str in iter_process_lines(proc):
             output_lines.append(line_str)
+
+            m_range = range_re.search(line_str)
+            if m_range:
+                try:
+                    range_start = float(m_range.group(1))
+                    range_end = float(m_range.group(2))
+                    if range_end > range_start:
+                        section_span = range_end - range_start
+                except ValueError:
+                    pass
+
+            m_sleep = sleep_re.search(line_str)
+            if m_sleep:
+                send_message({
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'phase': 'waiting',
+                    'message': f"YouTube asked to wait {m_sleep.group(1)}s",
+                    'itemIndex': item_index or None,
+                    'itemCount': item_count or None,
+                })
+                continue
+
+            m_ffmpeg = ffmpeg_progress_re.search(line_str)
+            if m_ffmpeg:
+                size = parse_size_bytes(m_ffmpeg.group(1))
+                elapsed = (
+                    int(m_ffmpeg.group(2)) * 3600
+                    + int(m_ffmpeg.group(3)) * 60
+                    + float(m_ffmpeg.group(4))
+                )
+                speed_factor = float(m_ffmpeg.group(6))
+                now = time.monotonic()
+                delta = now - last_ffmpeg_at if last_ffmpeg_at else 0.0
+                speed_bps = 0
+                if delta > 0 and size > last_ffmpeg_size:
+                    speed_bps = int((size - last_ffmpeg_size) / delta)
+                last_ffmpeg_size = size
+                last_ffmpeg_at = now
+
+                context = []
+                if item_count:
+                    context.append(f"Item {item_index}/{item_count}")
+                if item_title:
+                    context.append(item_title)
+                event = {
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'phase': 'downloading',
+                    'loaded': size,
+                    'speedBps': speed_bps,
+                    'message': " · ".join(context),
+                    'itemIndex': item_index or None,
+                    'itemCount': item_count or None,
+                }
+                if section_span:
+                    pct = min(99.0, max(0.0, (elapsed / section_span) * 100.0))
+                    event['percent'] = item_progress_percent(pct)
+                    event['itemPercent'] = round(pct, 1)
+                    if speed_factor > 0:
+                        event['etaSeconds'] = int(
+                            max(0.0, section_span - elapsed) / speed_factor
+                        )
+                send_message(event)
+                continue
 
             m_item = item_re.search(line_str)
             if m_item:
@@ -604,24 +788,40 @@ def handle_download(payload):
             m_prog = progress_re.search(line_str)
             if m_prog:
                 pct = float(m_prog.group(1))
-                size_str = m_prog.group(2) or ''
-                speed_str = m_prog.group(3) or ''
-                eta_str = m_prog.group(4) or ''
-                msg_parts = []
+                total = parse_size_bytes(m_prog.group(2) or '')
+                speed_bps = parse_speed_bps(m_prog.group(3) or '')
+                eta_seconds = parse_eta_seconds(m_prog.group(4) or '')
+                frag_index = int(m_prog.group(5)) if m_prog.group(5) else 0
+                frag_count = int(m_prog.group(6)) if m_prog.group(6) else 0
+                loaded = int(total * (pct / 100.0)) if total else 0
+                context = []
                 if item_count:
-                    msg_parts.append(f"Item {item_index}/{item_count}")
-                msg_parts.append(f"{pct:.1f}%")
-                if size_str: msg_parts.append(f"of {size_str}")
-                if speed_str: msg_parts.append(f"at {speed_str}")
-                if eta_str: msg_parts.append(f"ETA {eta_str}")
-                if item_title: msg_parts.append(f"· {item_title}")
+                    context.append(f"Item {item_index}/{item_count}")
+                if item_title:
+                    context.append(item_title)
 
                 send_message({
                     'type': 'progress',
                     'jobId': job_id,
                     'percent': item_progress_percent(pct),
-                    'message': " ".join(msg_parts),
+                    'itemPercent': round(pct, 1),
+                    'loaded': loaded,
+                    'total': total,
+                    'speedBps': speed_bps,
+                    'etaSeconds': eta_seconds,
+                    'fragIndex': frag_index or None,
+                    'fragCount': frag_count or None,
+                    'message': " · ".join(context),
                     'phase': 'downloading',
+                    'itemIndex': item_index or None,
+                    'itemCount': item_count or None,
+                })
+            elif retry_re.search(line_str):
+                send_message({
+                    'type': 'progress',
+                    'jobId': job_id,
+                    'phase': 'retry',
+                    'message': line_str[:140],
                     'itemIndex': item_index or None,
                     'itemCount': item_count or None,
                 })
@@ -629,7 +829,6 @@ def handle_download(payload):
                 send_message({
                     'type': 'progress',
                     'jobId': job_id,
-                    'percent': round(min(99.0, (item_index / item_count) * 100.0), 1) if item_count else 98,
                     'message': 'Converting audio with ffmpeg…',
                     'phase': 'saving',
                     'itemIndex': item_index or None,
@@ -639,7 +838,6 @@ def handle_download(payload):
                 send_message({
                     'type': 'progress',
                     'jobId': job_id,
-                    'percent': round(min(99.0, (item_index / item_count) * 100.0), 1) if item_count else 98,
                     'message': 'Merging video and audio…',
                     'phase': 'saving',
                     'itemIndex': item_index or None,
@@ -829,13 +1027,17 @@ def handle_spotify_download(payload):
         'skip',
     ]
 
-    ffmpeg_bin = find_executable('ffmpeg')
+    ffmpeg_bin = resolve_ffmpeg()
     if ffmpeg_bin:
         cmd.extend(['--ffmpeg', ffmpeg_bin])
 
+    yt_dlp_args = []
     js_runtime = resolve_js_runtime()
     if js_runtime:
-        cmd.extend(['--yt-dlp-args', f'--js-runtimes {js_runtime[0]}'])
+        yt_dlp_args.extend(['--js-runtimes', js_runtime[0]])
+    yt_dlp_args.extend(youtube_client_options(payload))
+    if yt_dlp_args:
+        cmd.extend(['--yt-dlp-args', ' '.join(yt_dlp_args)])
 
     proxy = (payload.get('proxy') or '').strip()
     if proxy:

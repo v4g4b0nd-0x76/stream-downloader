@@ -8,10 +8,11 @@
     "stream-save": "bin/stream-save.js"
   },
   "scripts": {
-    "cli": "node bin/stream-save.js",
-    "tui": "node bin/stream-save.js",
+    "cli": "node bin/stream-save.js --cli",
+    "tui": "node bin/stream-save.js --tui",
     "test": "node --test test/*.test.js",
-    "test:parser": "node --test test/m3u8-parser.test.js"
+    "test:parser": "node --test test/m3u8-parser.test.js",
+    "build:binary": "node scripts/build-binary.mjs"
   },
   "engines": {
     "node": ">=18"

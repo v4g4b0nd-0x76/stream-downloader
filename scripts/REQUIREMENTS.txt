@@ -1,0 +1,37 @@
+Stream Save - binary package
+============================
+
+Bundled in this archive
+-----------------------
+  stream-save   CLI / TUI binary (the Node runtime is embedded)
+  yt-dlp        YouTube and Spotify resolver, used by the native bridge
+
+Required on this machine
+------------------------
+  Python 3.9+   `python3` (or `python`) on PATH - runs the native bridge
+  ffmpeg        `ffmpeg` on PATH, or placed next to this binary
+  JS runtime    deno, bun, or node on PATH - required by yt-dlp for
+                YouTube signature / n-challenge handling
+
+Optional
+--------
+  spotDL        `pipx install spotdl` - Spotify playlists/albums/artists
+  cookies       a YouTube cookies file referenced from
+                ~/.config/yt-dlp/config (for 256 kbps or private content)
+  proxy         --proxy or Settings -> Network for blocked networks
+
+Direct HLS / progressive links need none of the native tooling; the binary
+downloads those on its own.
+
+Check what is ready at any time:
+
+  stream-save --tui        # status bar shows yt-dlp / spotDL / ffmpeg
+  stream-save --cli <url>  # native line printed before downloading
+
+If ffmpeg or spotdl is placed next to the binary (or in the same directory),
+it is picked up automatically.
+
+macOS: the downloaded binary is not notarised. If Gatekeeper blocks it, run
+  xattr -d com.apple.quarantine stream-save
+Windows: SmartScreen may warn about an unsigned binary; choose "More info ->
+Run anyway" or install from the extracted folder.

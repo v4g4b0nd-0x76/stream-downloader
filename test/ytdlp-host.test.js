@@ -200,6 +200,132 @@ exit 0
     assert.equal(done.filename, 'Second Song [02].mp4');
   });
 
+  it('reports bytes, speed, ETA, fragments, and retries in progress events', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-progress-'));
+    const fakeYtDlp = path.join(tmp, 'yt-dlp');
+    fs.writeFileSync(
+      fakeYtDlp,
+      `#!/bin/sh
+echo "[download] Destination: /tmp/Downloads/Track.mp4"
+echo "[download]  42.5% of ~  1.34GiB at    5.61MiB/s ETA 03:45 (frag 12/345)"
+echo "[download] Got error: timed out. Retrying (1/10)..."
+echo "[download] 100% of 1.34GiB at 5.61MiB/s ETA 00:00 (frag 345/345)"
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, YTDLP_BIN: fakeYtDlp },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'download',
+        jobId: 'progress-job',
+        url: 'https://www.youtube.com/watch?v=abc',
+        format: 'mp4',
+        quality: '720p',
+        outputDir: path.join(tmp, 'downloads'),
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const done = await reader.waitFor((m) => m.type === 'done');
+    proc.kill();
+
+    const progress = reader.messages.filter((m) => m.type === 'progress');
+    const mid = progress.find((m) => m.itemPercent === 42.5);
+    assert.ok(mid, 'mid-download progress event');
+    assert.equal(mid.percent, 42.5);
+    assert.equal(mid.speedBps, 5882511);
+    assert.equal(mid.etaSeconds, 225);
+    assert.equal(mid.fragIndex, 12);
+    assert.equal(mid.fragCount, 345);
+    assert.ok(mid.total > 1_000_000_000);
+    assert.ok(mid.loaded > 0 && mid.loaded < mid.total);
+
+    const retry = progress.find((m) => m.phase === 'retry');
+    assert.ok(retry, 'retry progress event');
+    assert.match(retry.message, /Retrying/);
+
+    const final = progress.find((m) => m.itemPercent === 100);
+    assert.equal(final.fragIndex, 345);
+    assert.equal(done.filename, 'Track.mp4');
+  });
+
+  it('reports ffmpeg section progress for chapter downloads', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-section-'));
+    const fakeYtDlp = path.join(tmp, 'yt-dlp');
+    fs.writeFileSync(
+      fakeYtDlp,
+      `#!/bin/sh
+printf '%s\n' "$@" > "$(dirname "$0")/args.txt"
+echo "[info] abc: Downloading 1 format(s): 251"
+echo "[download] Destination: /tmp/Downloads/Track.mp3"
+echo "[info] abc: Downloading 1 time ranges: 0.0-240.0"
+printf 'size=     512kB time=00:01:00.00 bitrate=  78.8kbits/s speed=0.500x\\r'
+printf 'size=    1024kB time=00:02:00.00 bitrate=  78.8kbits/s speed=0.500x\\r'
+printf '\\n'
+echo "[ExtractAudio] Destination: /tmp/Downloads/Track.mp3"
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, YTDLP_BIN: fakeYtDlp },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'download',
+        jobId: 'section-job',
+        url: 'https://www.youtube.com/watch?v=abc',
+        format: 'mp3',
+        quality: '',
+        sectionStart: 0,
+        sectionEnd: 0,
+        chapterTitle: 'Track',
+        chapterIndex: 0,
+        outputDir: path.join(tmp, 'downloads'),
+        cookiesFromBrowser: 'firefox',
+        playerClient: 'web_safari',
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const done = await reader.waitFor((m) => m.type === 'done');
+    proc.kill();
+
+    const progress = reader.messages.filter((m) => m.type === 'progress');
+    const first = progress.find((m) => m.itemPercent === 25);
+    const second = progress.find((m) => m.itemPercent === 50);
+    assert.ok(first, 'quarter-way section progress');
+    assert.equal(first.loaded, 512000);
+    assert.equal(first.percent, 25);
+    assert.equal(first.etaSeconds, 360);
+    assert.ok(second, 'half-way section progress');
+    assert.equal(second.loaded, 1024000);
+    assert.ok(second.speedBps > 0, 'measured bytes per second');
+    assert.equal(done.filename, 'Track.mp3');
+    const args = fs.readFileSync(path.join(tmp, 'args.txt'), 'utf-8').split('\n');
+    assert.ok(args.includes('--cookies-from-browser'));
+    assert.ok(args.includes('firefox'));
+    assert.ok(args.includes('--extractor-args'));
+    assert.ok(args.includes('youtube:player_client=web_safari'));
+  });
+
   it('downloads a Spotify playlist with spotDL and reports per-track progress', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-spotdl-'));
     const argsFile = path.join(tmp, 'args.txt');

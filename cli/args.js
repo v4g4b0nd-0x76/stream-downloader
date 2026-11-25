@@ -25,6 +25,8 @@ export function parseArgs(argv = []) {
     out: '',
     outDir: '',
     cookies: '',
+    cookiesFromBrowser: '',
+    playerClient: '',
     userAuth: false,
     playlist: null,
     referer: '',
@@ -124,6 +126,12 @@ export function parseArgs(argv = []) {
         break;
       case '--cookies':
         opts.cookies = next();
+        break;
+      case '--cookies-from-browser':
+        opts.cookiesFromBrowser = next();
+        break;
+      case '--player-client':
+        opts.playerClient = next();
         break;
       case '--user-auth':
         opts.userAuth = true;

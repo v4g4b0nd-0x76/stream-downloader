@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            bin: stream-save
+            yt: yt-dlp
+            yt_url: yt-dlp_linux
+            ext: tar.gz
+          - name: macos-arm64
+            os: macos-14
+            bin: stream-save
+            yt: yt-dlp
+            yt_url: yt-dlp_macos
+            ext: tar.gz
+          - name: windows-x64
+            os: windows-latest
+            bin: stream-save.exe
+            yt: yt-dlp.exe
+            yt_url: yt-dlp.exe
+            ext: zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build standalone binary
+        run: npm run build:binary
+
+      - name: Assemble package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p package
+          cp "dist/${{ matrix.bin }}" "package/${{ matrix.bin }}"
+          curl -fsSL -o "package/${{ matrix.yt }}" \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${{ matrix.yt_url }}"
+          chmod +x "package/${{ matrix.bin }}" "package/${{ matrix.yt }}" || true
+          cp scripts/REQUIREMENTS.txt package/
+          if [ "${{ matrix.ext }}" = "tar.gz" ]; then
+            cp scripts/install-binary.sh package/install-binary.sh
+            chmod +x package/install-binary.sh
+          else
+            cp scripts/install-binary.ps1 package/install-binary.ps1
+          fi
+          ls -lh package/
+
+      - name: Package (tar.gz)
+        if: matrix.ext == 'tar.gz'
+        run: tar -czf "stream-save-${{ matrix.name }}.tar.gz" -C package .
+
+      - name: Package (zip)
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: Compress-Archive -Path package/* -DestinationPath "stream-save-${{ matrix.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stream-save-${{ matrix.name }}
+          path: stream-save-${{ matrix.name }}.${{ matrix.ext }}
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          fail_on_unmatched_files: true
+          body: |
+            Standalone Stream Save CLI/TUI binaries with `yt-dlp` bundled.
+
+            ## Install
+
+            Download the archive for your platform and unpack it:
+
+            | Platform | Archive |
+            | --- | --- |
+            | Linux x64 | `stream-save-linux-x64.tar.gz` |
+            | macOS Apple Silicon | `stream-save-macos-arm64.tar.gz` |
+            | Windows x64 | `stream-save-windows-x64.zip` |
+
+            Intel Macs and other architectures can build from source with
+            `npm run build:binary` (Node 20+).
+
+            Then run the installer (`install-binary.sh` or `install-binary.ps1`),
+            or copy `stream-save` and `yt-dlp` anywhere on your `PATH`.
+
+            ```sh
+            tar -xzf stream-save-linux-x64.tar.gz
+            ./install-binary.sh
+            stream-save --help        # or: stream-save --tui
+            ```
+
+            ## Requirements
+
+            - **Python 3.9+** (`python3` on PATH) — the native download bridge
+            - **ffmpeg** on PATH (or next to the binary)
+            - **deno**, **bun**, or **node** on PATH — yt-dlp's JS runtime for YouTube
+            - Optional: **spotDL** (`pipx install spotdl`) for Spotify
+
+            Direct HLS/progressive links work without the native tooling.
+            See `REQUIREMENTS.txt` in the archive for details.
+
+            ## Usage
+
+            ```sh
+            stream-save --tui                 # full-screen TUI (default when interactive)
+            stream-save --cli <url>           # classic prompt CLI
+            stream-save --no-tui <url> --yes  # scripted
+            ```
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -146,6 +146,8 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
           userAuth: !!opts.userAuth,
           threads: opts.concurrency,
           proxy: opts.proxy || '',
+          cookiesFromBrowser: opts.cookiesFromBrowser || '',
+          playerClient: opts.playerClient || '',
         },
         { onProgress, signal },
       );
@@ -183,6 +185,8 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
             (source.kind === 'youtube-playlist' || opts.playlist === true),
           outputDir: entry.outDir,
           proxy: opts.proxy || '',
+          cookiesFromBrowser: opts.cookiesFromBrowser || '',
+          playerClient: opts.playerClient || '',
           ...(chapter
             ? {
                 title: entry.title || '',
@@ -266,4 +270,16 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
     );
     return { path: outPath, bytes: result.bytes, count: 1 };
   };
+}
+
+/**
+ * True when a download error means the rights holder blocked the media for
+ * this network, so retrying other chapters of the same video is pointless.
+ * @param {string} message
+ * @returns {boolean}
+ */
+export function isBlockedError(message) {
+  return /blocked in your region|claimed content|video unavailable/i.test(
+    String(message || ''),
+  );
 }

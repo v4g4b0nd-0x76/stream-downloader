@@ -21,6 +21,7 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
 - **Shared engine + CLI/TUI** — the same engine runs in the extension and in a dependency-free terminal client
+- **Standalone release binaries** — Linux x64, macOS Apple Silicon, and Windows x64 builds with `yt-dlp` bundled
 
 ## Screenshots
 
@@ -37,14 +38,21 @@ settings screenshots with step-by-step instructions.
 The shared engine is also available from the terminal:
 
 ```bash
-npm run cli -- https://cdn.example/master.m3u8
-npm run cli -- https://cdn.example/master.m3u8 --list
-npm run cli -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
-npm run cli -- https://www.youtube.com/watch?v=... --chapters -f mp3 --out-dir ~/Downloads -y
-npm run cli -- https://a.test/v1 https://b.test/v2 --jobs 2 --out-dir ~/Downloads -y
-npm run cli -- --queue nightly.txt --start-at 22:30 --end-at 06:00 -y
-npm run cli -- https://www.youtube.com/watch?v=... --telegram
+npm run tui -- https://cdn.example/master.m3u8    # full-screen TUI
+npm run cli -- https://cdn.example/master.m3u8    # classic prompt CLI
+npm run tui -- https://cdn.example/master.m3u8 --list
+npm run tui -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
+npm run tui -- https://www.youtube.com/watch?v=... --chapters -f mp3 --out-dir ~/Downloads -y
+npm run tui -- https://a.test/v1 https://b.test/v2 --jobs 2 --out-dir ~/Downloads -y
+npm run tui -- --queue nightly.txt --start-at 22:30 --end-at 06:00 -y
+npm run tui -- https://www.youtube.com/watch?v=... --telegram
 ```
+
+`npm run tui` opens the full-screen app and `npm run cli` the classic prompt
+flow; the same flags work with both. Standalone binaries (Linux x64, macOS
+Apple Silicon, Windows x64) with `yt-dlp` bundled are attached to
+[releases](https://github.com/v4g4b0nd-0x76/stream-downloader/releases) — see
+[standalone binary](INSTALL.md#standalone-binary-github-releases).
 
 It accepts direct HLS/progressive links, YouTube videos/playlists, and Spotify
 tracks/albums/playlists/artists. Interactive runs open a **full-screen TUI** —

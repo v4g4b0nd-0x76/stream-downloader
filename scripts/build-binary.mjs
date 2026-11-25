@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+/**
+ * Build the standalone `stream-save` binary with Node SEA.
+ *
+ * Usage: node scripts/build-binary.mjs [--outdir dist]
+ *
+ * Requires Node 20+ (SEA), and fetches esbuild + postject via npx the first
+ * time. The Python native host is embedded in the binary and extracted to
+ * ~/.cache/stream-save at runtime.
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const args = process.argv.slice(2);
+const outIndex = args.indexOf('--outdir');
+const outDir = path.resolve(
+  outIndex === -1 ? path.join(root, 'dist') : args[outIndex + 1],
+);
+
+const ESBUILD_VERSION = '0.24.2';
+const POSTJECT_VERSION = '1.0.0-alpha.6';
+const FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
+const NPX = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+
+const run = (cmd, cmdArgs, options = {}) =>
+  execFileSync(cmd, cmdArgs, { stdio: 'inherit', ...options });
+
+fs.rmSync(outDir, { recursive: true, force: true });
+fs.mkdirSync(outDir, { recursive: true });
+
+const bundle = path.join(outDir, 'stream-save.cjs');
+console.log('> bundling CLI');
+run(NPX, [
+  '--yes',
+  `esbuild@${ESBUILD_VERSION}`,
+  path.join(root, 'scripts', 'sea-entry.js'),
+  '--bundle',
+  '--platform=node',
+  '--format=cjs',
+  '--target=node20',
+  '--outfile=' + bundle,
+  '--loader:.py=text',
+  '--log-level=warning',
+]);
+
+const seaConfig = path.join(outDir, 'sea-config.json');
+const blob = path.join(outDir, 'sea-prep.blob');
+fs.writeFileSync(
+  seaConfig,
+  JSON.stringify(
+    { main: bundle, output: blob, disableExperimentalSEAWarning: true },
+    null,
+    2,
+  ),
+);
+
+console.log('> generating SEA blob');
+run(process.execPath, ['--experimental-sea-config', seaConfig]);
+
+const name = process.platform === 'win32' ? 'stream-save.exe' : 'stream-save';
+const binary = path.join(outDir, name);
+fs.copyFileSync(process.execPath, binary);
+fs.chmodSync(binary, 0o755);
+
+if (process.platform === 'darwin') {
+  try {
+    run('codesign', ['--remove-signature', binary]);
+  } catch {
+    // unsigned dev builds have nothing to remove
+  }
+}
+
+console.log('> injecting blob');
+run(NPX, [
+  '--yes',
+  `postject@${POSTJECT_VERSION}`,
+  binary,
+  'NODE_SEA_BLOB',
+  blob,
+  '--sentinel-fuse',
+  FUSE,
+]);
+
+if (process.platform === 'darwin') {
+  run('codesign', ['--sign', '-', binary]);
+}
+
+fs.rmSync(seaConfig, { force: true });
+fs.rmSync(blob, { force: true });
+fs.rmSync(bundle, { force: true });
+
+console.log(`> built ${binary}`);

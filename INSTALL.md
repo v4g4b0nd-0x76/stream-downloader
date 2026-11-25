@@ -108,18 +108,62 @@ needs yt-dlp/ffmpeg, and Spotify needs spotDL/ffmpeg on `PATH`.
 
 ```bash
 # from the repository
-npm run cli -- https://cdn.example/master.m3u8
-npm run cli -- https://cdn.example/master.m3u8 --list
-npm run cli -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
+npm run tui -- https://cdn.example/master.m3u8   # full-screen TUI
+npm run cli -- https://cdn.example/master.m3u8   # classic prompt CLI
+npm run tui -- https://cdn.example/master.m3u8 --list
+npm run tui -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
 
 # optional global command
 npm link
-stream-save <url>
+stream-save --tui <url>
+stream-save --cli <url>
 ```
 
 The CLI spawns `scripts/ytdlp-host.py` directly for YouTube/Spotify, so it does
 not need the extension's native-messaging manifest. See the
 [CLI guide](docs/CLI.md) and [engine architecture](docs/ENGINE.md).
+
+## Standalone binary (GitHub releases)
+
+Every `v*` tag builds a standalone `stream-save` binary for Linux x64, macOS
+Apple Silicon, and Windows x64, with `yt-dlp` bundled. Download the archive for
+your platform from the repository's **Releases** page (Intel Macs and other
+architectures can build from source with `npm run build:binary`):
+
+```bash
+tar -xzf stream-save-linux-x64.tar.gz
+./install-binary.sh            # installs stream-save + yt-dlp to ~/.local/bin
+stream-save --tui
+```
+
+Windows: unpack the `.zip` and run `install-binary.ps1` (installs to
+`%USERPROFILE%\bin`).
+
+What is inside the archive:
+
+- `stream-save` — the CLI/TUI with the Node runtime and the native Python host
+  embedded (the host is extracted to `~/.cache/stream-save/`)
+- `yt-dlp` — downloaded from the official yt-dlp release for that platform
+- `install-binary.sh` / `install-binary.ps1` and `REQUIREMENTS.txt`
+
+Requirements on the target machine (direct HLS links need none of these):
+
+- **Python 3.9+** (`python3` on `PATH`) for the native download bridge
+- **ffmpeg** on `PATH` (or next to the binary)
+- **deno**, **bun**, or **node** on `PATH` — yt-dlp's JS runtime for YouTube
+
+The binaries are unsigned/notarised: on macOS clear the quarantine flag
+(`xattr -d com.apple.quarantine stream-save`) if Gatekeeper blocks it; on
+Windows choose "More info → Run anyway" if SmartScreen warns.
+
+The installer prints the requirements, and `stream-save --tui` shows readiness
+(yt-dlp ✓ / spotDL ✓ / ffmpeg) in its status bar.
+
+To build the binary yourself:
+
+```bash
+npm run build:binary          # dist/stream-save (Node 20+ required to build)
+```
 
 ## Download options & SOCKS5 proxy
 

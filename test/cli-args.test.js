@@ -209,3 +209,15 @@ describe('CLI arguments', () => {
     );
   });
 });
+
+it('parses browser cookie and player client passthroughs', () => {
+  const opts = parseArgs([
+    'https://x.test',
+    '--cookies-from-browser',
+    'firefox',
+    '--player-client',
+    'web_safari,tv',
+  ]);
+  assert.equal(opts.cookiesFromBrowser, 'firefox');
+  assert.equal(opts.playerClient, 'web_safari,tv');
+});

@@ -358,6 +358,8 @@ Options:
 | `-o, --out <path>` | Output file, or directory for direct media |
 | `--out-dir <dir>` | Output directory for YouTube/Spotify (and direct media if no `--out`) |
 | `--cookies <file>` | YouTube Music Premium cookies for spotDL 256k |
+| `--cookies-from-browser <name>` | Read cookies from chrome/firefox/edge/… |
+| `--player-client <list>` | yt-dlp YouTube clients, e.g. `web_safari`, `tv,web` |
 | `--user-auth` | spotDL Spotify login for private playlists |
 | `--proxy <url>` | Proxy for YouTube/Spotify native downloads |
 | `--playlist` / `--no-playlist` | Force a YouTube list or a single video |
@@ -439,14 +441,32 @@ and warnings stay on stderr.
   `pipx runpip spotdl install -U yt-dlp`.
 - YouTube blocked or SSL EOF: pass `--proxy` or use a VPN. SOCKS5 spotDL needs
   `pipx inject spotdl pysocks`.
+- **AdGuard / DNS filtering**: AdGuard (Home, app, or browser extension) can
+  block YouTube’s media, API, or CDN hosts. That shows up as
+  `SSL: UNEXPECTED_EOF_WHILE_READING`, timeouts, or a bogus “Video unavailable”.
+  Allowlist `youtube.com`, `*.youtube.com`, `youtu.be`, `*.googlevideo.com`,
+  `*.ytimg.com`, `*.ggpht.com`, `youtubei.googleapis.com`,
+  `*.googleapis.com`, `*.spotify.com`, `*.scdn.co`, `*.spotifycdn.com` — or
+  disable HTTPS filtering for `python3`/yt-dlp — and retry.
+- A stale cookies file also causes SSL EOFs. Refresh or remove
+  `~/.config/yt-dlp/youtube-cookies.txt`, or use a live session:
+  `--cookies-from-browser firefox` (or `chrome`).
+- **Plays in the browser but yt-dlp says blocked**: the browser is YouTube’s
+  official client (signed-in session, BotGuard PO token, SABR). yt-dlp is a
+  third-party API client; for label-claimed music YouTube answers it with the
+  “claimed content … blocked it” error. Cookies alone usually don’t change that.
+  Try `--cookies-from-browser <browser>`, `--player-client web_safari` (or
+  `tv,web`), a PO-token provider (`bgutil-ytdlp-pot-provider`), `--proxy`/VPN,
+  or `--telegram` so the bot’s network can attempt it.
 - `Video unavailable`, `claimed content`, or `blocked it`: the rights holder has
   blocked the video for your region. This is not a chapter-detection bug; yt-dlp
   cannot read metadata or sections. Use `--proxy`/a VPN in another region,
   `--telegram` so the bot’s network can try, or choose another video.
 - “no downloadable formats … metadata and chapters were read”: yt-dlp extracted
   the metadata (title/chapters work), but every media format is withheld from
-  this network — the same rights/region block. The CLI refuses the download up
-  front instead of failing later; chapters would fail too.
+  this network — the same rights/region block (availability can flap). The CLI
+  warns and attempts anyway, then stops after the first blocked chapter instead
+  of retrying every part.
 - Spotify 401/rootlist: private playlist; enable `--user-auth` and complete the
   Spotify login prompt.
 - 256 kbps: provide `--cookies` with a YouTube Music Premium cookies file.

@@ -7,11 +7,16 @@
  */
 
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const DEFAULT_HOST = fileURLToPath(
-  new URL('../scripts/ytdlp-host.py', import.meta.url),
-);
+const DEFAULT_HOST = (() => {
+  try {
+    return fileURLToPath(new URL('../scripts/ytdlp-host.py', import.meta.url));
+  } catch {
+    return path.resolve('scripts/ytdlp-host.py');
+  }
+})();
 const DEFAULT_PYTHON =
   process.env.PYTHON ||
   process.env.PYTHON3 ||
@@ -61,7 +66,8 @@ function readMessages(stream, onMessage, onError) {
  */
 export function createNodeNativeBridge(options = {}) {
   const python = options.python || DEFAULT_PYTHON;
-  const hostScript = options.hostScript || DEFAULT_HOST;
+  const hostScript =
+    options.hostScript || process.env.STREAM_SAVE_HOST || DEFAULT_HOST;
 
   /**
    * @param {object} payload

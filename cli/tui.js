@@ -288,25 +288,38 @@ export class ProgressBar {
     if (!Number.isFinite(percent)) {
       if (p.total) percent = (Number(p.loaded || 0) / p.total) * 100;
       else if (p.itemCount) percent = (Number(p.itemIndex || 0) / p.itemCount) * 100;
-      else percent = 0;
+      else percent = this.lastPercent >= 0 ? this.lastPercent : 0;
     }
     percent = Math.max(0, Math.min(100, percent));
+    const previousPercent = this.lastPercent;
 
-    const total = p.total || p.itemCount || 0;
-    const loaded = p.loaded || p.itemIndex || 0;
+    const total = Number(p.total) || 0;
+    const loaded = Number(p.loaded) || 0;
     const speed = p.speedBps || p.speed || 0;
-    const message = p.message || p.phase || '';
+    const eta = Number(p.etaSeconds) || 0;
+    const fragIndex = Number(p.fragIndex) || 0;
+    const fragCount = Number(p.fragCount) || 0;
+    const message =
+      p.message || (p.phase && p.phase !== 'downloading' ? p.phase : '');
 
     const bits = [`${percent.toFixed(0)}%`];
+    if (total) bits.push(`${formatBytes(loaded)}/${formatBytes(total)}`);
+    else if (loaded) bits.push(formatBytes(loaded));
     if (speed) bits.push(formatSpeed(speed));
-    if (total) bits.push(`${loaded}/${total}`);
-    if (message) bits.push(truncate(message, 64));
+    if (eta) bits.push(`ETA ${formatDuration(eta)}`);
+    if (fragCount) bits.push(`frag ${fragIndex}/${fragCount}`);
+    if (message) bits.push(truncate(message, 48));
 
-    const line = `${this.bar(percent)} ${bits.join(' · ')}`;
+    const columns = process.stderr.columns || 100;
+    const line = truncate(
+      `${this.bar(percent)} ${bits.join(' · ')}`,
+      Math.max(30, columns - 1),
+    );
     const now = Date.now();
 
     if (this.interactive) {
       if (now - this.lastRender < 80 && percent < 100) return;
+      this.lastPercent = percent;
       this.lastRender = now;
       process.stderr.write(`\r\x1b[2K${line}`);
       return;
@@ -314,7 +327,7 @@ export class ProgressBar {
 
     const phase = p.phase || '';
     if (
-      percent >= this.lastPercent + 10 ||
+      percent >= previousPercent + 10 ||
       phase !== this.lastPhase ||
       now - this.lastPlain > 5000
     ) {
@@ -435,6 +448,8 @@ Choices:
   -o, --out <path>             Output file (direct media) or directory
   --out-dir <dir>              Output directory for YouTube/Spotify
   --cookies <file>             YouTube Music Premium cookies for spotDL 256k
+  --cookies-from-browser <n>   Read cookies from chrome, firefox, edge, ...
+  --player-client <list>       yt-dlp YouTube players to try (web_safari, tv, web)
   --user-auth                  spotDL Spotify login for private playlists
   --playlist                   Download a YouTube list from a watch URL
   --no-playlist                Force single YouTube video

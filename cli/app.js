@@ -14,7 +14,7 @@ import {
   pickQuality,
   pickSpotifyBitrate,
 } from '../engine/source.js';
-import { formatSpeed } from '../engine/format.js';
+import { formatDuration, formatSpeed } from '../engine/format.js';
 import { parseChapterDescription } from '../lib/chapters.js';
 import { canHandoffSource, telegramDeepLink } from '../lib/telegram.js';
 import { copyToClipboard, openExternal } from './telegram.js';
@@ -148,11 +148,20 @@ export function choiceLabel(item) {
  */
 function progressText(progress) {
   if (!progress) return 'starting…';
+  if (progress.phase === 'retry' && progress.message) {
+    return `retry · ${truncate(progress.message, 56)}`;
+  }
   const bits = [];
   if (Number.isFinite(Number(progress.percent)) && progress.percent > 0) {
     bits.push(`${Math.min(100, Math.round(progress.percent))}%`);
   }
   if (Number(progress.speedBps) > 0) bits.push(formatSpeed(progress.speedBps));
+  if (Number(progress.fragCount) > 0) {
+    bits.push(`frag ${Number(progress.fragIndex) || 0}/${progress.fragCount}`);
+  }
+  if (Number(progress.etaSeconds) > 0) {
+    bits.push(`ETA ${formatDuration(progress.etaSeconds)}`);
+  }
   if (progress.message && !bits.length) return progress.message;
   return bits.length ? `↓ ${bits.join(' · ')}` : '↓ downloading';
 }
@@ -340,7 +349,13 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     logLine('fetching chapters…');
     try {
       const meta = await native.metadata(
-        { jobId: `tui-${item.id}-meta`, url: item.source.url, proxy: opts.proxy || '' },
+        {
+        jobId: `tui-${item.id}-meta`,
+        url: item.source.url,
+        proxy: opts.proxy || '',
+        cookiesFromBrowser: opts.cookiesFromBrowser || '',
+        playerClient: opts.playerClient || '',
+      },
         {},
       );
       item.title = meta.title || item.title;

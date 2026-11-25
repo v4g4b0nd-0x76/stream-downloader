@@ -45,6 +45,7 @@ import { parseWhen, formatStamp, formatUntil } from './schedule.js';
 import { runTuiApp } from './app.js';
 import {
   createQueueJobRunner,
+  isBlockedError,
   safeNativeCheck,
   inspectSelectedHls,
   sanitizeBase,
@@ -449,7 +450,13 @@ async function runNative(options) {
   if (source.kind === 'youtube') {
     process.stderr.write(`  ${paint('dim', 'fetching video metadata…')}\n`);
     const meta = await native.metadata(
-      { jobId: `cli-${Date.now()}-meta`, url: source.url, proxy: opts.proxy || '' },
+      {
+        jobId: `cli-${Date.now()}-meta`,
+        url: source.url,
+        proxy: opts.proxy || '',
+        cookiesFromBrowser: opts.cookiesFromBrowser || '',
+        playerClient: opts.playerClient || '',
+      },
       { signal },
     );
     if (meta.title) source.title = meta.title;
@@ -469,11 +476,10 @@ async function runNative(options) {
     }
 
     if (Number(meta.formatCount) === 0) {
-      throw new Error(
-        'yt-dlp found no downloadable formats for this video. Metadata and ' +
-          'chapters were read, but the media itself is not available from this ' +
-          'network — usually a region/rights-holder block. Try --proxy or a VPN, ' +
-          'the Telegram handoff, or another video.',
+      process.stderr.write(
+        `  ${paint('amber', '!')} metadata found no downloadable formats ` +
+          '(often a region/rights block) — attempting anyway; the download ' +
+          'error explains the block if it persists.\n',
       );
     }
 
@@ -535,10 +541,13 @@ async function runNative(options) {
         : chapters;
     const results = [];
     let failed = 0;
+    let skipped = 0;
 
     for (let i = 0; i < selected.length; i += 1) {
       const chapter = selected[i];
-      bar.start(`Chapter ${i + 1}/${selected.length} · ${chapter.title}`);
+      bar.start(
+        `Chapter ${i + 1}/${selected.length} · ${formatDuration(chapter.start) || '0s'} · ${chapter.title}`,
+      );
       try {
         const result = await native.download(
           {
@@ -549,6 +558,8 @@ async function runNative(options) {
             downloadPlaylist: false,
             outputDir: outDir,
             proxy: opts.proxy || '',
+            cookiesFromBrowser: opts.cookiesFromBrowser || '',
+            playerClient: opts.playerClient || '',
             title: source.title || '',
             chapterTitle: chapter.title,
             sectionStart: chapter.start,
@@ -568,6 +579,17 @@ async function runNative(options) {
         }
         failed += 1;
         bar.fail(`Chapter ${i + 1} failed: ${err.message}`);
+        if (isBlockedError(err.message)) {
+          skipped = selected.length - i - 1;
+          process.stderr.write(
+            `\n  ${paint('red', '✖')} Blocked in your region by the rights holder — stopped early` +
+              (skipped
+                ? `, ${skipped} chapter${skipped === 1 ? '' : 's'} not attempted`
+                : '') +
+              '.\n',
+          );
+          break;
+        }
       }
     }
 
@@ -577,6 +599,7 @@ async function runNative(options) {
       path: outDir,
       count: results.length,
       failed,
+      skipped,
       filenames: results
         .map((result) => result.filename)
         .filter(Boolean),
@@ -604,6 +627,8 @@ async function runNative(options) {
         userAuth: !!opts.userAuth,
         threads: opts.concurrency,
         proxy: opts.proxy || '',
+        cookiesFromBrowser: opts.cookiesFromBrowser || '',
+        playerClient: opts.playerClient || '',
       },
       { onProgress: (progress) => bar.update(progress), signal },
     );
@@ -617,6 +642,8 @@ async function runNative(options) {
         downloadPlaylist: !!choice.downloadPlaylist,
         outputDir: outDir,
         proxy: opts.proxy || '',
+        cookiesFromBrowser: opts.cookiesFromBrowser || '',
+        playerClient: opts.playerClient || '',
       },
       { onProgress: (progress) => bar.update(progress), signal },
     );
