@@ -125,10 +125,10 @@ not need the extension's native-messaging manifest. See the
 
 ## Standalone binary (GitHub releases)
 
-Every `v*` tag builds a standalone `stream-save` binary for Linux x64, macOS
-Apple Silicon, and Windows x64, with `yt-dlp` bundled. Download the archive for
-your platform from the repository's **Releases** page (Intel Macs and other
-architectures can build from source with `npm run build:binary`):
+Every `v*` tag builds a standalone `stream-save` binary for Linux x64 and
+Windows x64, with `yt-dlp` bundled. Download the archive for your platform from
+the repository's **Releases** page (macOS and other architectures can build from
+source with `npm run build:binary`):
 
 ```bash
 tar -xzf stream-save-linux-x64.tar.gz

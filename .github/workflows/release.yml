@@ -13,7 +13,6 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
       matrix:
@@ -24,13 +23,6 @@ jobs:
             yt: yt-dlp
             yt_url: yt-dlp_linux
             ext: tar.gz
-          - name: macos-x64
-            os: macos-13
-            bin: stream-save
-            yt: yt-dlp
-            yt_url: yt-dlp_macos
-            ext: tar.gz
-            experimental: true
           - name: windows-x64
             os: windows-latest
             bin: stream-save.exe
@@ -108,13 +100,11 @@ jobs:
             | Platform | Archive |
             | --- | --- |
             | Linux x64 | `stream-save-linux-x64.tar.gz` |
-            | macOS Intel (x64) | `stream-save-macos-x64.tar.gz` |
             | Windows x64 | `stream-save-windows-x64.zip` |
 
-            Apple Silicon Macs can build from source with
-            `npm run build:binary` (Node 20+), or run the Intel build via Rosetta.
-            The macOS job is non-blocking: if the runner is unavailable the
-            Linux and Windows archives are still published.
+            macOS archives are not published from CI (hosted macOS runners are
+            unavailable for this private repository). Build locally with
+            `npm run build:binary` on Node 20+.
 
             Then run the installer (`install-binary.sh` or `install-binary.ps1`),
             or copy `stream-save` and `yt-dlp` anywhere on your `PATH`.

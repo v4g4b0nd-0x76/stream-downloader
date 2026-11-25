@@ -21,7 +21,7 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
 - **Shared engine + CLI/TUI** — the same engine runs in the extension and in a dependency-free terminal client
-- **Standalone release binaries** — Linux x64, macOS Intel, and Windows x64 builds with `yt-dlp` bundled
+- **Standalone release binaries** — Linux x64 and Windows x64 builds with `yt-dlp` bundled
 
 ## Screenshots
 
@@ -49,8 +49,8 @@ npm run tui -- https://www.youtube.com/watch?v=... --telegram
 ```
 
 `npm run tui` opens the full-screen app and `npm run cli` the classic prompt
-flow; the same flags work with both. Standalone binaries (Linux x64, macOS
-macOS Intel, Windows x64) with `yt-dlp` bundled are attached to
+flow; the same flags work with both. Standalone binaries (Linux x64 and
+Windows x64) with `yt-dlp` bundled are attached to
 [releases](https://github.com/v4g4b0nd-0x76/stream-downloader/releases) — see
 [standalone binary](INSTALL.md#standalone-binary-github-releases).
 
