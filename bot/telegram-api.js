@@ -113,11 +113,21 @@ export function createTelegramApi({
       const url = new URL(`${root}/getUpdates`);
       url.searchParams.set('offset', String(options.offset || 0));
       url.searchParams.set('timeout', String(options.timeout ?? 25));
-      url.searchParams.set('allowed_updates', JSON.stringify(['message']));
+      url.searchParams.set('allowed_updates', JSON.stringify(['message', 'callback_query']));
       const res = await fetchImpl(url, { signal: options.signal });
       const data = await res.json().catch(() => null);
       return unwrap(data, 'getUpdates');
     },
+
+    /**
+     * @param {string} callbackQueryId
+     * @param {{ text?: string, show_alert?: boolean }} [extra]
+     */
+    answerCallbackQuery: (callbackQueryId, extra = {}) =>
+      call('answerCallbackQuery', {
+        callback_query_id: callbackQueryId,
+        ...extra,
+      }),
 
     /**
      * @param {number|string} chatId
@@ -135,12 +145,14 @@ export function createTelegramApi({
      * @param {number|string} chatId
      * @param {number} messageId
      * @param {string} text
+     * @param {object} [extra]
      */
-    editMessageText: (chatId, messageId, text) =>
+    editMessageText: (chatId, messageId, text, extra = {}) =>
       call('editMessageText', {
         chat_id: chatId,
         message_id: messageId,
         text: truncate(text),
+        ...extra,
       }),
 
     /**

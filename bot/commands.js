@@ -13,6 +13,7 @@ export const BOT_COMMANDS = Object.freeze([
   'help',
   'quality',
   'format',
+  'cancel',
   'version',
   'id',
 ]);
@@ -21,6 +22,7 @@ export const BOT_COMMANDS = Object.freeze([
 export const BOT_COMMAND_MENU = Object.freeze([
   { command: 'quality', description: 'Show or set download quality' },
   { command: 'format', description: 'Show or set output format' },
+  { command: 'cancel', description: 'Cancel a queued or running download' },
   { command: 'version', description: 'Bot and tool versions' },
   { command: 'id', description: 'Show your Telegram user id' },
   { command: 'help', description: 'How to use this bot' },
@@ -161,12 +163,13 @@ export function helpText(state = {}) {
   return [
     'Stream Save bot',
     '',
-    'Send a link and I will download it and send the file back.',
+    'Send a link and I will suggest its qualities and formats; pick one to download.',
     'HLS (.m3u8), MP4/WebM, YouTube, and Spotify links work.',
     '',
     'Commands',
     '/quality [best|auto|480p|720p|1080p] — show or set quality',
     '/format [mp4|mp3|m4a|ts|webm] — show or set format',
+    '/cancel — choose a queued or running download to cancel',
     '/version — bot, yt-dlp, ffmpeg, and spotDL versions',
     '/id — show your Telegram user id',
     '/help — this message',

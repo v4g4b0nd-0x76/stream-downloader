@@ -76,6 +76,7 @@ export function createDownloader({
    * @param {string} [job.format]
    * @param {AbortSignal} [job.signal]
    * @param {(p: object) => void} [job.onProgress]
+   * @param {(source: object) => void} [job.onSource]
    */
   return async function download({
     url,
@@ -85,8 +86,10 @@ export function createDownloader({
     strictFormat = false,
     signal,
     onProgress,
+    onSource,
   }) {
     const source = await inspectSource(url, { fetchImpl, headers, signal });
+    onSource?.(source);
 
     const wantedQuality =
       quality && !/^(best|auto)$/i.test(quality) ? quality : '';
@@ -181,6 +184,18 @@ export function createDownloader({
 
     return { source, outDir, files, quality: chosenQuality, format: chosenFormat };
   };
+}
+
+/**
+ * Lightweight link inspector used by the bot to offer quality/format choices
+ * before downloading.
+ *
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetchImpl]
+ * @param {Record<string,string>} [options.headers]
+ */
+export function createInspector({ fetchImpl = fetch, headers = {} } = {}) {
+  return (url, signal) => inspectSource(url, { fetchImpl, headers, signal });
 }
 
 /**

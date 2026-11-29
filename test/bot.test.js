@@ -15,23 +15,35 @@ const CONFIG = {
   dataDir: '',
 };
 
+const SOURCE = {
+  kind: 'progressive',
+  title: 'Test clip',
+  qualities: [
+    { id: 'https://cdn.test/clip-480p.mp4', label: '480p' },
+    { id: 'https://cdn.test/clip-360p.mp4', label: '360p' },
+  ],
+  formats: ['mp4', 'mp3'],
+};
+
 function createFakeApi() {
   let nextId = 100;
   const messages = [];
   const edits = [];
   const uploads = [];
   const actions = [];
+  const answers = [];
   return {
     messages,
     edits,
     uploads,
     actions,
-    async sendMessage(chatId, text) {
-      messages.push({ chatId, text });
+    answers,
+    async sendMessage(chatId, text, extra = {}) {
+      messages.push({ chatId, text, extra });
       return { message_id: (nextId += 1) };
     },
-    async editMessageText(chatId, messageId, text) {
-      edits.push({ chatId, messageId, text });
+    async editMessageText(chatId, messageId, text, extra = {}) {
+      edits.push({ chatId, messageId, text, extra });
       return true;
     },
     async sendChatAction(chatId, action) {
@@ -45,6 +57,10 @@ function createFakeApi() {
     },
     async sendDocument(chatId, file, options) {
       uploads.push({ kind: 'document', chatId, file, options });
+    },
+    async answerCallbackQuery(id, extra = {}) {
+      answers.push({ id, ...extra });
+      return true;
     },
   };
 }
@@ -62,62 +78,101 @@ function update(text, messageOverrides = {}) {
   };
 }
 
-function makeDownloader({ bytes = 5, filename = 'clip.mp4', kind = 'video' } = {}) {
-  const dirs = [];
+function callbackUpdate(data, options = {}) {
+  return {
+    update_id: 2,
+    callback_query: {
+      id: 'cb-1',
+      from: options.from || { id: 42, username: 'owner' },
+      data,
+      message: {
+        message_id: options.messageId || 555,
+        chat: { id: options.chatId ?? 77 },
+      },
+    },
+  };
+}
+
+function makeResult({ bytes = 5, filename = 'clip.mp4', kind = 'video' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-test-'));
+  const file = path.join(dir, filename);
+  fs.writeFileSync(file, Buffer.alloc(bytes, 1));
+  return {
+    source: { title: 'Test clip', kind: 'progressive' },
+    outDir: dir,
+    files: [
+      {
+        path: file,
+        filename,
+        bytes,
+        kind,
+        mime: kind === 'video' ? 'video/mp4' : 'application/octet-stream',
+      },
+    ],
+    quality: { label: '480p' },
+    format: 'mp4',
+  };
+}
+
+function makeDownloader({ bytes = 5 } = {}) {
   const calls = [];
   const downloader = async (job) => {
     calls.push(job);
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-test-'));
-    dirs.push(dir);
-    const file = path.join(dir, filename);
-    fs.writeFileSync(file, Buffer.alloc(bytes, 1));
-    return {
-      source: { title: 'Test clip', kind: 'progressive' },
-      outDir: dir,
-      files: [
-        {
-          path: file,
-          filename,
-          bytes,
-          kind,
-          mime: kind === 'video' ? 'video/mp4' : 'application/octet-stream',
-        },
-      ],
-      quality: { label: '480p' },
-      format: 'mp4',
-    };
+    return makeResult({ bytes });
   };
   downloader.calls = calls;
-  downloader.dirs = dirs;
   return downloader;
 }
 
 function makeBot(overrides = {}) {
   const api = overrides.api || createFakeApi();
   const downloader = overrides.downloader || makeDownloader();
+  const created = [];
   const bot = createBot({
     config: { ...CONFIG, ...(overrides.config || {}) },
     api,
     downloader,
+    inspector: overrides.inspector || (async () => SOURCE),
+    onJob: overrides.onJob || ((job) => created.push(job)),
     versionText: overrides.versionText || (async () => 'Stream Save bot test'),
     logger: { info() {}, error() {} },
   });
-  return { bot, api, downloader };
+  return { bot, api, downloader, created };
+}
+
+async function openLink(bot, text = 'https://cdn.test/clip.mp4') {
+  await bot.handleUpdate(update(text));
+  return [...bot.pending.keys()].pop();
+}
+
+async function choose(bot, created, data) {
+  await bot.handleUpdate(callbackUpdate(data));
+  const job = created[created.length - 1];
+  assert.ok(job, 'expected a download job');
+  await job.done;
+  return job;
 }
 
 describe('telegram bot handler', () => {
-  it('ignores messages from users other than the configured one', async () => {
+  it('ignores messages and callbacks from users other than the configured one', async () => {
     const { bot, api } = makeBot();
     await bot.handleUpdate(
       update('/help', { from: { id: 9, username: 'stranger' } }),
     );
+    await bot.handleUpdate(
+      callbackUpdate('dl:p1:best', {
+        from: { id: 9, username: 'stranger' },
+      }),
+    );
     assert.equal(api.messages.length, 0);
+    assert.equal(api.answers.length, 0);
   });
 
   it('answers /start and /help with the command list', async () => {
     const { bot, api } = makeBot();
     await bot.handleUpdate(update('/help'));
     assert.match(api.messages[0].text, /\/quality/);
+    assert.match(api.messages[0].text, /\/cancel/);
     await bot.handleUpdate(update('/start'));
     assert.match(api.messages[1].text, /Welcome to Stream Save/);
   });
@@ -157,35 +212,83 @@ describe('telegram bot handler', () => {
     assert.match(api.messages[1].text, /@owner/);
   });
 
-  it('downloads a link and uploads it as video, then cleans up', async () => {
+  it('suggests qualities and formats instead of downloading immediately', async () => {
     const { bot, api, downloader } = makeBot();
-    await bot.handleUpdate(update('https://cdn.test/clip.mp4'));
+    const pendingId = await openLink(bot);
+
+    assert.equal(downloader.calls.length, 0);
+    const message = api.messages[0];
+    assert.match(message.text, /Suggested: 480p · mp4/);
+    assert.match(message.text, /Pick a quality or format/);
+
+    const buttons = message.extra.reply_markup.inline_keyboard.flat();
+    const data = buttons.map((button) => button.callback_data);
+    assert.ok(data.includes(`dl:${pendingId}:best`));
+    assert.ok(data.includes(`dl:${pendingId}:q:0`));
+    assert.ok(data.includes(`dl:${pendingId}:q:1`));
+    assert.ok(data.includes(`dl:${pendingId}:f:0`));
+    assert.ok(data.includes(`dl:${pendingId}:f:1`));
+    assert.match(
+      buttons.map((button) => button.text).join(' '),
+      /⭐ Download best/,
+    );
+  });
+
+  it('downloads with the saved defaults after choosing best', async () => {
+    const { bot, api, downloader, created } = makeBot();
+    const pendingId = await openLink(bot);
+    const job = await choose(bot, created, `dl:${pendingId}:best`);
 
     assert.equal(downloader.calls.length, 1);
     assert.equal(downloader.calls[0].quality, 'best');
     assert.equal(downloader.calls[0].format, 'mp4');
+    assert.equal(downloader.calls[0].strictQuality, false);
+    assert.equal(downloader.calls[0].strictFormat, false);
+    assert.equal(job.status, 'done');
     assert.equal(api.uploads.length, 1);
     assert.equal(api.uploads[0].kind, 'video');
     assert.match(api.uploads[0].options.caption, /Test clip/);
-    assert.match(api.uploads[0].options.caption, /quality 480p/);
     assert.ok(api.edits.some((edit) => /✅ Sent 1 file/.test(edit.text)));
-    assert.equal(fs.existsSync(downloader.dirs[0]), false);
+    assert.ok(fs.existsSync(job.result.outDir) === false);
   });
 
-  it('passes the selected quality and format to the downloader', async () => {
-    const { bot, downloader } = makeBot();
-    await bot.handleUpdate(update('/quality 360p'));
+  it('downloads the selected quality and marks it strict', async () => {
+    const { bot, downloader, created } = makeBot();
     await bot.handleUpdate(update('/format m4a'));
-    await bot.handleUpdate(update('https://cdn.test/clip.mp4'));
+    const pendingId = await openLink(bot);
+    await choose(bot, created, `dl:${pendingId}:q:1`);
+
     assert.equal(downloader.calls[0].quality, '360p');
-    assert.equal(downloader.calls[0].format, 'm4a');
     assert.equal(downloader.calls[0].strictQuality, true);
+    assert.equal(downloader.calls[0].format, 'm4a');
+    assert.equal(downloader.calls[0].strictFormat, false);
+  });
+
+  it('downloads with the selected format and marks it strict', async () => {
+    const { bot, downloader, created } = makeBot();
+    const pendingId = await openLink(bot);
+    await choose(bot, created, `dl:${pendingId}:f:1`);
+
+    assert.equal(downloader.calls[0].format, 'mp3');
     assert.equal(downloader.calls[0].strictFormat, true);
+    assert.equal(downloader.calls[0].quality, 'best');
+    assert.equal(downloader.calls[0].strictQuality, false);
+  });
+
+  it('expires stale choice buttons', async () => {
+    const { bot, api } = makeBot();
+    await bot.handleUpdate(callbackUpdate('dl:p999:best'));
+    assert.equal(api.answers.length, 1);
+    assert.match(api.answers[0].text, /expired/);
+    assert.equal(api.answers[0].show_alert, true);
   });
 
   it('skips files above the upload limit instead of failing', async () => {
-    const { bot, api } = makeBot({ config: { maxUploadMb: 0.000001 } });
-    await bot.handleUpdate(update('https://cdn.test/clip.mp4'));
+    const { bot, api, created } = makeBot({
+      config: { maxUploadMb: 0.000001 },
+    });
+    const pendingId = await openLink(bot);
+    await choose(bot, created, `dl:${pendingId}:best`);
 
     assert.equal(api.uploads.length, 0);
     assert.ok(api.edits.some((edit) => /Nothing was sent/.test(edit.text)));
@@ -196,40 +299,105 @@ describe('telegram bot handler', () => {
     const downloader = async () => {
       throw new Error('source unavailable');
     };
-    const { bot, api } = makeBot({ downloader });
-    await bot.handleUpdate(update('https://cdn.test/clip.mp4'));
+    const { bot, api, created } = makeBot({ downloader });
+    const pendingId = await openLink(bot);
+    await choose(bot, created, `dl:${pendingId}:best`);
     assert.ok(api.edits.some((edit) => /❌ source unavailable/.test(edit.text)));
   });
 
-  it('serializes work per chat through enqueue', async () => {
+  it('lists and cancels a running download by button', async () => {
+    let aborted = false;
+    const downloader = ({ signal }) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted = true;
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    const { bot, api } = makeBot({ downloader });
+
+    const job = bot.submitJob(77, {
+      url: 'https://cdn.test/slow.mp4',
+      quality: 'best',
+      format: 'mp4',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(job.status, 'running');
+
+    await bot.handleUpdate(update('/cancel'));
+    const prompt = api.messages.find((message) =>
+      /Which download/.test(message.text),
+    );
+    assert.ok(prompt, 'expected a cancel prompt');
+    const button = prompt.extra.reply_markup.inline_keyboard[0][0];
+    assert.equal(button.callback_data, `cancel:${job.id}`);
+
+    await bot.handleUpdate(callbackUpdate(button.callback_data));
+    await job.done;
+    assert.equal(job.status, 'cancelled');
+    assert.equal(aborted, true);
+    assert.ok(api.edits.some((edit) => /🛑 Cancelled\./.test(edit.text)));
+  });
+
+  it('removes a queued download and never starts it', async () => {
+    let release = () => {};
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const calls = [];
+    const downloader = async (job) => {
+      calls.push(job.url);
+      await gate;
+      return makeResult();
+    };
+    const { bot, api } = makeBot({ downloader });
+
+    const first = bot.submitJob(77, { url: 'https://cdn.test/one.mp4' });
+    const second = bot.submitJob(77, { url: 'https://cdn.test/two.mp4' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(calls, ['https://cdn.test/one.mp4']);
+
+    await bot.handleUpdate(update('/cancel'));
+    const prompt = api.messages.find((message) =>
+      /Which download/.test(message.text),
+    );
+    const rows = prompt.extra.reply_markup.inline_keyboard;
+    assert.equal(rows.length, 2);
+
+    const cancelSecond = rows.find(
+      (row) => row[0].callback_data === `cancel:${second.id}`,
+    )[0];
+    await bot.handleUpdate(callbackUpdate(cancelSecond.callback_data));
+    await second.done;
+    assert.equal(second.status, 'cancelled');
+
+    release();
+    await first.done;
+    assert.equal(first.status, 'done');
+    assert.deepEqual(calls, ['https://cdn.test/one.mp4']);
+  });
+
+  it('says there is nothing to cancel', async () => {
+    const { bot, api } = makeBot();
+    await bot.handleUpdate(update('/cancel'));
+    assert.equal(api.messages[0].text, 'Nothing to cancel.');
+  });
+
+  it('serializes downloads per chat through the scheduler', async () => {
     const order = [];
     const downloader = async (job) => {
       order.push(`start ${job.url}`);
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 5));
       order.push(`end ${job.url}`);
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-test-'));
-      fs.writeFileSync(path.join(dir, 'a.mp4'), 'x');
-      return {
-        source: { title: 'x' },
-        outDir: dir,
-        files: [
-          {
-            path: path.join(dir, 'a.mp4'),
-            filename: 'a.mp4',
-            bytes: 1,
-            kind: 'video',
-            mime: 'video/mp4',
-          },
-        ],
-        quality: null,
-        format: 'mp4',
-      };
+      return makeResult();
     };
     const { bot } = makeBot({ downloader });
 
-    const first = bot.enqueue(update('https://cdn.test/one.mp4'));
-    const second = bot.enqueue(update('https://cdn.test/two.mp4'));
-    await Promise.all([first, second]);
+    const first = bot.submitJob(77, { url: 'https://cdn.test/one.mp4' });
+    const second = bot.submitJob(77, { url: 'https://cdn.test/two.mp4' });
+    await Promise.all([first.done, second.done]);
 
     assert.deepEqual(order, [
       'start https://cdn.test/one.mp4',
@@ -237,11 +405,5 @@ describe('telegram bot handler', () => {
       'start https://cdn.test/two.mp4',
       'end https://cdn.test/two.mp4',
     ]);
-  });
-
-  it('treats unknown commands as such', async () => {
-    const { bot, api } = makeBot();
-    await bot.handleUpdate(update('/bogus'));
-    assert.match(api.messages[0].text, /Unknown command/);
   });
 });

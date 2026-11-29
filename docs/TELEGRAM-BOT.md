@@ -42,17 +42,23 @@ npm run bot -- --token '123:AA…' --user @you --quality 720p --format mp4
 | `/quality 720p` | Set quality (`best`, `auto`, or a height such as `480p`, `720p`, `1080p`) |
 | `/format` | Show the current format |
 | `/format mp3` | Set format (`mp4`, `mp3`, `m4a`, `ts`, `webm`, `mkv`, `flac`, `auto`) |
+| `/cancel` | Pick a queued or running download to cancel |
 | `/version` | Bot, Node, yt-dlp, ffmpeg, and spotDL versions |
 | `/id` | Show your Telegram user id |
 
-Then send a link. The bot replies with a status message that it edits while
-downloading, uploads the file as video/audio/document, and cleans up its temp
-directory. On startup it registers these commands as Telegram's `/` menu.
+Then send a link. The bot inspects it first and replies with a **suggestion
+card**: the recommended quality/format, inline buttons for every available
+quality and format, and `⭐ Download best` for your saved defaults. Your current
+defaults are marked with `•`. Tapping a quality or format starts the download;
+the card shows what was chosen and a progress message follows.
 
-Per-chat work is serialized: a second link from the same user waits for the
+On startup it also registers these commands as Telegram's `/` menu.
+
+Per-chat work is serialized: a second download from the same user waits for the
 first to finish, while different users (if you ever allow more) run in
-parallel. A single link job uses one download at a time, which keeps small
-servers comfortable.
+parallel. One download at a time keeps small servers comfortable. `/cancel`
+lists every queued/running download as a button; cancelling a running job
+aborts its fetch, and cancelling a queued one removes it before it starts.
 
 ## Configuration
 

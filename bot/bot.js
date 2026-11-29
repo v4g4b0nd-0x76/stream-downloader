@@ -1,5 +1,6 @@
 /**
- * Telegram update handler: authorization, commands, download, upload.
+ * Telegram update handler: authorization, link suggestions, commands,
+ * per-chat download scheduling, cancellation, and uploads.
  */
 
 import fs from 'node:fs';
@@ -19,6 +20,8 @@ import {
 import { APP_VERSION } from './version.js';
 import { removeJobDir } from './download.js';
 
+const PENDING_TTL_MS = 30 * 60 * 1000;
+
 /**
  * @param {string} value
  * @param {number} [limit]
@@ -30,10 +33,23 @@ function short(value, limit = 500) {
 }
 
 /**
+ * @param {any} err
+ * @returns {boolean}
+ */
+function isAbort(err) {
+  return (
+    err?.name === 'AbortError' ||
+    /cancelled|canceled|aborted/i.test(String(err?.message || ''))
+  );
+}
+
+/**
  * @param {object} options
  * @param {object} options.config
  * @param {object} options.api
  * @param {(job: object) => Promise<object>} options.downloader
+ * @param {(url: string) => Promise<object>} [options.inspector]
+ * @param {(job: object) => void} [options.onJob]
  * @param {() => Promise<string>} [options.versionText]
  * @param {Console} [options.logger]
  */
@@ -41,15 +57,28 @@ export function createBot({
   config,
   api,
   downloader,
+  inspector = null,
+  onJob = null,
   versionText = async () =>
     `Stream Save bot ${APP_VERSION}\nNode ${process.version}`,
   logger = console,
 }) {
-  /** @type {Map<string, {quality: string, format: string}>} */
+  /** @type {Map<string, {quality: string, format: string, qualityExplicit: boolean, formatExplicit: boolean}>} */
   const states = new Map();
-  const queues = new Map();
+  /** @type {Map<string, object>} */
+  const jobs = new Map();
+  /** @type {Map<string, {running: object|null, runningPromise: Promise|null, queue: object[]}>} */
+  const chats = new Map();
+  /** @type {Map<string, object>} */
+  const pending = new Map();
+  let counter = 0;
 
-  const stateFor = (chatId) => {
+  const nextId = (prefix) => `${prefix}${(counter += 1)}`;
+
+  /**
+   * @param {number|string} chatId
+   */
+  function chatState(chatId) {
     const key = String(chatId);
     if (!states.has(key)) {
       states.set(key, {
@@ -60,19 +89,143 @@ export function createBot({
       });
     }
     return states.get(key);
-  };
+  }
+
+  /**
+   * @param {number|string} chatId
+   */
+  function chatQueue(chatId) {
+    const key = String(chatId);
+    if (!chats.has(key)) {
+      chats.set(key, { running: null, runningPromise: null, queue: [] });
+    }
+    return chats.get(key);
+  }
+
+  /**
+   * @param {number|string} chatId
+   * @returns {object[]}
+   */
+  function activeJobs(chatId) {
+    const queue = chats.get(String(chatId));
+    if (!queue) return [];
+    return [queue.running, ...queue.queue].filter(
+      (job) => job && (job.status === 'queued' || job.status === 'running'),
+    );
+  }
+
+  /**
+   * @param {object} job
+   * @returns {string}
+   */
+  function jobLabel(job) {
+    const title = job.title || short(job.url, 60);
+    if (job.status === 'running') {
+      return `${title} · ${Math.round(Number(job.percent) || 0)}%`;
+    }
+    return `${title} · queued`;
+  }
+
+  /**
+   * @param {object} job
+   */
+  function finishJob(job) {
+    jobs.delete(job.id);
+    job.resolve?.({ status: job.status, result: job.result || null });
+    job.resolve = null;
+  }
+
+  /**
+   * @param {number|string} chatId
+   */
+  function pump(chatId) {
+    const queue = chatQueue(chatId);
+    if (queue.running) return;
+    const job = queue.queue.shift();
+    if (!job) return;
+    if (job.status !== 'queued') {
+      finishJob(job);
+      pump(chatId);
+      return;
+    }
+    queue.running = job;
+    queue.runningPromise = runJob(job)
+      .catch((err) => {
+        logger.error(`job ${job.id} failed: ${err?.message || err}`);
+      })
+      .finally(() => {
+        queue.running = null;
+        queue.runningPromise = null;
+        finishJob(job);
+        pump(chatId);
+      });
+  }
+
+  /**
+   * @param {number|string} chatId
+   * @param {object} options
+   * @returns {object} job
+   */
+  function submitJob(chatId, options = {}) {
+    const job = {
+      id: nextId('j'),
+      chatId: String(chatId),
+      url: options.url,
+      quality: options.quality ?? null,
+      format: options.format ?? null,
+      strictQuality: !!options.strictQuality,
+      strictFormat: !!options.strictFormat,
+      title: options.title || '',
+      status: 'queued',
+      percent: 0,
+      messageId: null,
+      controller: null,
+      cancelled: false,
+      createdAt: Date.now(),
+      result: null,
+      resolve: null,
+    };
+    job.done = new Promise((resolve) => {
+      job.resolve = resolve;
+    });
+    jobs.set(job.id, job);
+    chatQueue(job.chatId).queue.push(job);
+    onJob?.(job);
+    pump(job.chatId);
+    return job;
+  }
+
+  /**
+   * @param {object} job
+   * @returns {boolean}
+   */
+  function cancelJob(job) {
+    if (!job || !['queued', 'running'].includes(job.status)) return false;
+    job.cancelled = true;
+    job.status = 'cancelled';
+    const queue = chats.get(job.chatId);
+    if (queue) {
+      const index = queue.queue.indexOf(job);
+      if (index >= 0) queue.queue.splice(index, 1);
+      if (queue.running === job) job.controller?.abort();
+    }
+    if (!queue || queue.running !== job) finishJob(job);
+    if (queue) pump(job.chatId);
+    return true;
+  }
 
   /**
    * @param {number|string} chatId
    * @param {number} messageId
    * @param {string} text
+   * @param {object} [extra]
    */
-  async function safeEdit(chatId, messageId, text) {
+  async function safeEdit(chatId, messageId, text, extra) {
     if (!messageId) return;
     try {
-      await api.editMessageText(chatId, messageId, text);
+      await api.editMessageText(chatId, messageId, text, extra);
     } catch {
-      // Telegram rejects identical edits; progress lines are best-effort.
+      // Telegram rejects identical edits; status lines are best-effort.
     }
   }
 
@@ -93,36 +246,101 @@ export function createBot({
   }
 
   /**
-   * @param {number|string} chatId
-   * @param {string} url
+   * @param {object} job
+   * @param {object} result
+   * @returns {Promise<number>} uploaded file count
    */
-  async function downloadAndSend(chatId, url) {
-    const state = stateFor(chatId);
-    let status = null;
-    try {
-      status = await api.sendMessage(chatId, '🔎 Reading link…');
-    } catch {
-      // A send failure will surface on the first edit/upload.
+  async function uploadFiles(job, result) {
+    const title = short(job.title || result.source?.title || 'download', 200);
+    const limitBytes = config.maxUploadMb * 1024 * 1024;
+    const sent = [];
+    const skipped = [];
+
+    for (const file of result.files) {
+      if (job.cancelled) break;
+      if (file.bytes > limitBytes) {
+        skipped.push(file);
+        continue;
+      }
+      const action =
+        file.kind === 'video'
+          ? 'upload_video'
+          : file.kind === 'audio'
+            ? 'upload_audio'
+            : 'upload_document';
+      await api.sendChatAction(job.chatId, action).catch(() => {});
+      const buffer = await fs.promises.readFile(file.path);
+      const payload = {
+        filename: file.filename,
+        buffer,
+        mime: file.mime,
+      };
+      const options = {
+        caption: captionFor(file, title, result.quality, result.format),
+      };
+      if (file.kind === 'video') {
+        await api.sendVideo(job.chatId, payload, options);
+      } else if (file.kind === 'audio') {
+        await api.sendAudio(job.chatId, payload, options);
+      } else {
+        await api.sendDocument(job.chatId, payload, options);
+      }
+      sent.push(file);
     }
-    const messageId = status?.message_id;
+
+    if (skipped.length) {
+      const details = skipped
+        .map((file) => `${file.filename} (${formatBytes(file.bytes)})`)
+        .join(', ');
+      await api
+        .sendMessage(
+          job.chatId,
+          `⚠️ Skipped ${skipped.length} file${skipped.length === 1 ? '' : 's'} over the ${config.maxUploadMb} MB bot limit: ${details}. Try /quality 480p or /format mp3.`,
+        )
+        .catch(() => {});
+    }
+
+    return sent.length;
+  }
+
+  /**
+   * @param {object} job
+   */
+  async function runJob(job) {
+    job.status = 'running';
+    job.controller = new AbortController();
+    const state = chatState(job.chatId);
+    const quality = job.quality || state.quality;
+    const format = job.format || state.format;
+
+    const status = await api
+      .sendMessage(job.chatId, '🔎 Reading link…')
+      .catch(() => null);
+    job.messageId = status?.message_id;
+
     let lastEditAt = 0;
     let lastText = '';
-
     const edit = async (text, force = false) => {
       if (!force && text === lastText) return;
       lastText = text;
-      await safeEdit(chatId, messageId, text);
+      await safeEdit(job.chatId, job.messageId, text);
     };
 
-    let job = null;
+    let result = null;
     try {
-      job = await downloader({
-        url,
-        quality: state.quality,
-        format: state.format,
-        strictQuality: state.qualityExplicit,
-        strictFormat: state.formatExplicit,
+      result = await downloader({
+        url: job.url,
+        quality,
+        format,
+        strictQuality: job.strictQuality,
+        strictFormat: job.strictFormat,
+        signal: job.controller.signal,
+        onSource: (source) => {
+          if (source?.title) job.title = source.title;
+          job.source = source;
+        },
         onProgress: (progress) => {
+          job.percent = Number(progress?.percent) || job.percent;
           const now = Date.now();
           if (now - lastEditAt < 3500) return;
           lastEditAt = now;
@@ -130,72 +348,173 @@ export function createBot({
         },
       });
 
-      const title = short(job.source?.title || 'download', 200);
-      const limitBytes = config.maxUploadMb * 1024 * 1024;
-      const sent = [];
-      const skipped = [];
-
-      for (const file of job.files) {
-        if (file.bytes > limitBytes) {
-          skipped.push(file);
-          continue;
-        }
-        const action =
-          file.kind === 'video'
-            ? 'upload_video'
-            : file.kind === 'audio'
-              ? 'upload_audio'
-              : 'upload_document';
-        await api.sendChatAction(chatId, action).catch(() => {});
-        const buffer = await fs.promises.readFile(file.path);
-        const payload = {
-          filename: file.filename,
-          buffer,
-          mime: file.mime,
-        };
-        const options = {
-          caption: captionFor(file, title, job.quality, job.format),
-        };
-        if (file.kind === 'video') await api.sendVideo(chatId, payload, options);
-        else if (file.kind === 'audio') {
-          await api.sendAudio(chatId, payload, options);
-        } else {
-          await api.sendDocument(chatId, payload, options);
-        }
-        sent.push(file);
+      job.title = job.title || result.source?.title || job.url;
+      const sent = await uploadFiles(job, result);
+      job.result = result;
+      if (job.cancelled) {
+        job.status = 'cancelled';
+        await edit('🛑 Cancelled.', true);
+        return result;
       }
-
-      if (sent.length) {
-        const bytes = sent.reduce((sum, file) => sum + file.bytes, 0);
-        await edit(
-          `✅ Sent ${sent.length} file${sent.length === 1 ? '' : 's'} · ${formatBytes(bytes)}`,
-          true,
-        );
-      } else {
-        await edit('⚠️ Nothing was sent.', true);
-      }
-
-      if (skipped.length) {
-        const details = skipped
-          .map(
-            (file) =>
-              `${file.filename} (${formatBytes(file.bytes)})`,
-          )
-          .join(', ');
-        await api
-          .sendMessage(
-            chatId,
-            `⚠️ Skipped ${skipped.length} file${skipped.length === 1 ? '' : 's'} over the ${config.maxUploadMb} MB bot limit: ${details}. Try /quality 480p or /format mp3.`,
-          )
-          .catch(() => {});
-      }
+      job.status = 'done';
+      await edit(
+        sent
+          ? `✅ Sent ${sent} file${sent === 1 ? '' : 's'}`
+          : '⚠️ Nothing was sent.',
+        true,
+      );
     } catch (err) {
-      const message = short(err?.message || String(err));
-      logger.error(`download failed for ${url}: ${message}`);
-      await edit(`❌ ${message}`, true);
+      if (job.cancelled || isAbort(err)) {
+        job.status = 'cancelled';
+        await edit('🛑 Cancelled.', true);
+      } else {
+        job.status = 'failed';
+        job.error = short(err?.message || err);
+        logger.error(`download failed for ${job.url}: ${job.error}`);
+        await edit(`❌ ${job.error}`, true);
+      }
     } finally {
-      if (job?.outDir) await removeJobDir(job.outDir);
+      if (result?.outDir) await removeJobDir(result.outDir);
     }
+
+    return result;
+  }
+
+  /**
+   * @param {object} source
+   * @param {{ quality?: string, format?: string }} state
+   * @returns {string}
+   */
+  function suggestionText(source, state) {
+    const bestQuality =
+      source.qualities?.[0]?.label || source.qualities?.[0]?.id || '';
+    const bestFormat = source.formats?.[0] || '';
+    const suggested = [bestQuality, bestFormat].filter(Boolean).join(' · ');
+    const lines = [`🎬 ${short(source.title || 'Link', 120)}`];
+    if (suggested) lines.push(`Suggested: ${suggested}`);
+    if (state.quality) {
+      lines.push(
+        `Defaults: quality ${state.quality} · format ${state.format}`,
+      );
+    }
+    lines.push('', 'Pick a quality or format:');
+    return lines.join('\n');
+  }
+
+  /**
+   * @param {object} entry
+   * @param {{ quality?: string, format?: string }} state
+   */
+  function suggestionKeyboard(entry, state) {
+    const rows = [];
+    const qualities = (entry.source.qualities || [])
+      .filter((item) => item.label || item.id)
+      .slice(0, 6);
+    const formats = (entry.source.formats || []).slice(0, 4);
+    const mark = (value, selected) =>
+      `${selected ? '• ' : ''}${short(value, 40)}`;
+
+    rows.push([
+      {
+        text: '⭐ Download best',
+        callback_data: `dl:${entry.id}:best`,
+      },
+    ]);
+
+    if (qualities.length) {
+      rows.push(
+        qualities.map((item, index) => ({
+          text: mark(item.label || item.id, item.label === state.quality),
+          callback_data: `dl:${entry.id}:q:${index}`,
+        })),
+      );
+    }
+    if (formats.length) {
+      rows.push(
+        formats.map((format, index) => ({
+          text: mark(format, format === state.format),
+          callback_data: `dl:${entry.id}:f:${index}`,
+        })),
+      );
+    }
+
+    return { inline_keyboard: rows };
+  }
+
+  /**
+   * Inspect a link and offer its quality/format choices.
+   *
+   * @param {number|string} chatId
+   * @param {string} url
+   */
+  async function handleLink(chatId, url) {
+    let source = null;
+    if (inspector) {
+      try {
+        source = await inspector(url);
+      } catch (err) {
+        logger.info(`inspect failed for ${url}: ${err?.message || err}`);
+      }
+    }
+
+    const entry = {
+      id: nextId('p'),
+      chatId: String(chatId),
+      url,
+      source: source || {
+        title: '',
+        qualities: [],
+        formats: [],
+      },
+      createdAt: Date.now(),
+      messageId: null,
+    };
+    pending.set(entry.id, entry);
+
+    for (const [key, value] of pending) {
+      if (Date.now() - value.createdAt > PENDING_TTL_MS) pending.delete(key);
+    }
+
+    try {
+      const message = await api.sendMessage(
+        chatId,
+        suggestionText(entry.source, chatState(chatId)),
+        { reply_markup: suggestionKeyboard(entry, chatState(chatId)) },
+      );
+      entry.messageId = message?.message_id;
+    } catch (err) {
+      pending.delete(entry.id);
+      throw err;
+    }
+  }
+
+  /**
+   * @param {number|string} chatId
+   */
+  async function handleCancel(chatId) {
+    const list = activeJobs(chatId);
+    if (!list.length) {
+      await api.sendMessage(chatId, 'Nothing to cancel.');
+      return;
+    }
+
+    const lines = ['🛑 Which download should I cancel?'];
+    list.forEach((job, index) => {
+      lines.push(`${index + 1}. ${jobLabel(job)}`);
+    });
+
+    const keyboard = {
+      inline_keyboard: list.slice(0, 8).map((job) => [
+        {
+          text: short(jobLabel(job), 55),
+          callback_data: `cancel:${job.id}`,
+        },
+      ]),
+    };
+
+    await api.sendMessage(chatId, lines.join('\n'), {
+      reply_markup: keyboard,
+    });
   }
 
   /**
@@ -204,7 +523,7 @@ export function createBot({
    */
   async function handleCommand(message, command) {
     const chatId = message.chat.id;
-    const state = stateFor(chatId);
+    const state = chatState(chatId);
 
     switch (command.name) {
       case 'start':
@@ -247,6 +566,9 @@ export function createBot({
         }
         return;
       }
+      case 'cancel':
+        await handleCancel(chatId);
+        return;
       case 'version':
         await api.sendMessage(chatId, await versionText());
         return;
@@ -267,9 +589,117 @@ export function createBot({
   }
 
   /**
+   * @param {object} query
+   */
+  async function handleCallback(query) {
+    const user = query?.from;
+    if (!isAllowedUser(user, config)) {
+      logger.info(`ignored callback from ${user?.id || 'unknown'}`);
+      return;
+    }
+
+    const chatId = query?.message?.chat?.id;
+    const messageId = query?.message?.message_id;
+    const data = String(query?.data || '');
+    const answer = (text, showAlert = false) => {
+      const promise = api.answerCallbackQuery?.(query.id, {
+        text,
+        show_alert: showAlert,
+      });
+      return promise?.catch?.(() => {}) || Promise.resolve();
+    };
+
+    if (!chatId) {
+      await answer('This action is not available here.', true);
+      return;
+    }
+
+    if (data.startsWith('cancel:')) {
+      const job = jobs.get(data.slice('cancel:'.length));
+      if (!job || !['queued', 'running'].includes(job.status)) {
+        await answer('That download already finished.');
+        return;
+      }
+      const label = jobLabel(job);
+      cancelJob(job);
+      await answer(`Cancelled ${short(label, 50)}`);
+      await safeEdit(chatId, messageId, `🛑 Cancelled: ${short(label, 120)}`, {
+        reply_markup: { inline_keyboard: [] },
+      });
+      return;
+    }
+
+    if (data.startsWith('dl:')) {
+      const [, pendingId, kind, rawIndex] = data.split(':');
+      const entry = pending.get(pendingId);
+      if (
+        !entry ||
+        entry.chatId !== String(chatId) ||
+        Date.now() - entry.createdAt > PENDING_TTL_MS
+      ) {
+        pending.delete(pendingId);
+        await answer('This link expired — send it again.', true);
+        return;
+      }
+
+      const state = chatState(chatId);
+      let quality = state.quality;
+      let format = state.format;
+      let strictQuality = state.qualityExplicit;
+      let strictFormat = state.formatExplicit;
+
+      if (kind === 'q') {
+        const choice = (entry.source.qualities || [])[Number(rawIndex)];
+        if (!choice) {
+          await answer('That quality is no longer available.', true);
+          return;
+        }
+        quality = choice.label || choice.id;
+        strictQuality = true;
+        strictFormat = false;
+      } else if (kind === 'f') {
+        const choice = (entry.source.formats || [])[Number(rawIndex)];
+        if (!choice) {
+          await answer('That format is no longer available.', true);
+          return;
+        }
+        format = choice;
+        strictFormat = true;
+        strictQuality = state.qualityExplicit;
+      } else if (kind !== 'best') {
+        await answer('Unknown choice.', true);
+        return;
+      }
+
+      pending.delete(pendingId);
+      const summary = `${quality} · ${format}`;
+      await answer(`Starting ${summary}`);
+      await safeEdit(
+        chatId,
+        messageId,
+        `⬇ ${short(entry.source.title || 'Link', 100)}\n${summary}`,
+        { reply_markup: { inline_keyboard: [] } },
+      );
+      submitJob(chatId, {
+        url: entry.url,
+        quality,
+        format,
+        strictQuality,
+        strictFormat,
+        title: entry.source.title || '',
+      });
+    }
+  }
+
+  /**
    * @param {object} update
    */
   async function handleUpdate(update) {
+    if (update?.callback_query) {
+      await handleCallback(update.callback_query);
+      return;
+    }
+
     const message = update?.message;
     if (!message) return;
 
@@ -307,43 +737,47 @@ export function createBot({
     }
 
     for (const url of urls.slice(0, 5)) {
-      await downloadAndSend(message.chat.id, url);
+      await handleLink(message.chat.id, url);
     }
   }
 
   /**
-   * Serialize work per chat without blocking the poll loop.
-   *
    * @param {object} update
    * @returns {Promise<void>}
    */
   function enqueue(update) {
-    const chatId = String(update?.message?.chat?.id ?? 'unknown');
-    const previous = queues.get(chatId) || Promise.resolve();
-    const next = previous.then(
-      () => handleUpdate(update),
-      () => handleUpdate(update),
-    );
-    queues.set(chatId, next);
-    const cleanup = () => {
-      if (queues.get(chatId) === next) queues.delete(chatId);
-    };
-    void next.then(cleanup, (err) => {
-      cleanup();
+    return handleUpdate(update).catch((err) => {
       logger.error(`update failed: ${err?.message || err}`);
     });
-    return next;
   }
 
   /**
-   * Wait for in-flight per-chat work, up to a cap, during shutdown.
+   * Abort running jobs and drop queued ones (shutdown).
+   */
+  function shutdown() {
+    for (const queue of chats.values()) {
+      if (queue.running) queue.running.controller?.abort();
+      for (const job of queue.queue.splice(0)) {
+        if (job.status === 'queued') {
+          job.cancelled = true;
+          job.status = 'cancelled';
+          finishJob(job);
+        }
+      }
+    }
+  }
+
+  /**
+   * Wait for in-flight downloads, up to a cap, during shutdown.
    * @param {number} [timeoutMs]
    */
   async function drain(timeoutMs = 5000) {
-    const pending = [...queues.values()];
-    if (!pending.length) return;
+    const pendingRuns = [...chats.values()]
+      .map((queue) => queue.runningPromise)
+      .filter(Boolean);
+    if (!pendingRuns.length) return;
     await Promise.race([
-      Promise.allSettled(pending),
+      Promise.allSettled(pendingRuns),
       new Promise((resolve) => {
         const timer = setTimeout(resolve, timeoutMs);
         timer.unref?.();
@@ -351,7 +785,18 @@ export function createBot({
     ]);
   }
 
-  return { handleUpdate, enqueue, drain, states };
+  return {
+    handleUpdate,
+    enqueue,
+    drain,
+    shutdown,
+    submitJob,
+    cancelJob,
+    activeJobs,
+    states,
+    jobs,
+    pending,
+  };
 }
 
 export default createBot;

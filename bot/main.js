@@ -11,7 +11,7 @@ import { createNodeNativeBridge } from '../engine/native-node.js';
 import { safeNativeCheck } from '../cli/jobs.js';
 import { parseBotConfig, BOT_HELP } from './config.js';
 import { createTelegramApi } from './telegram-api.js';
-import { createDownloader } from './download.js';
+import { createDownloader, createInspector } from './download.js';
 import { createBot } from './bot.js';
 import { BOT_COMMAND_MENU } from './commands.js';
 import { runBot } from './run.js';
@@ -99,10 +99,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
   const downloader =
     deps.downloader || createDownloader({ config, fetchImpl, native });
+  const inspector =
+    deps.inspector || createInspector({ fetchImpl });
   const versionText = deps.versionText || (() => buildVersionText(native));
   const bot =
     deps.bot ||
-    createBot({ config, api, downloader, versionText, logger });
+    createBot({ config, api, downloader, inspector, versionText, logger });
 
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -125,6 +127,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       logger,
     });
   } finally {
+    bot.shutdown?.();
     await bot.drain?.();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
