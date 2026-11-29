@@ -32,6 +32,7 @@ import {
 } from '../engine/format.js';
 import { parseChapterDescription } from '../lib/chapters.js';
 import { canHandoffSource, telegramDeepLink } from '../lib/telegram.js';
+import { makeBrowserFetch } from '../lib/browser-fetch.js';
 import { parseArgs } from './args.js';
 import { copyToClipboard, openExternal } from './telegram.js';
 import {
@@ -68,32 +69,6 @@ import {
   sourceHeading,
   FORMAT_LABELS,
 } from './tui.js';
-
-/**
- * Browser-like defaults: several video CDNs reject Node/undici requests or
- * hotlink-check the Referer, even when the same URL works in a browser.
- */
-const BROWSER_HEADERS = {
-  'User-Agent':
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  Accept: '*/*',
-  'Accept-Language': 'en-US,en;q=0.9',
-};
-
-/**
- * Inject browser defaults plus a Referer (or other headers) into every engine
- * fetch. Explicit per-request headers still win.
- * @param {Record<string,string>} headers
- * @returns {typeof fetch}
- */
-function makeFetch(headers = {}) {
-  const defaults = { ...BROWSER_HEADERS, ...(headers || {}) };
-  return (input, init = {}) =>
-    fetch(input, {
-      ...init,
-      headers: { ...defaults, ...(init.headers || {}) },
-    });
-}
 
 /**
  * Marks a detached background worker so it never prompts or re-spawns, and
@@ -921,7 +896,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   const native = createNodeNativeBridge();
   const headers = opts.referer ? { Referer: opts.referer } : {};
-  const fetchImpl = makeFetch(headers);
+  const fetchImpl = makeBrowserFetch(headers);
 
   try {
     const wantsTui =

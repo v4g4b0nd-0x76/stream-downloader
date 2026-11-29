@@ -7,6 +7,7 @@ node_modules/
 *.pem
 *.xpi
 dist/
+dist-*/
 web-ext-artifacts/
 .chrome-ext-profile/
 .chrome-ext-profile/

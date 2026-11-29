@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1
+
+# Minimal long-polling Telegram bot image: no ports, no cron, just the bot.
+# The base layer matches Dockerfile so the two images share apt/pipx layers.
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    PIPX_HOME=/opt/pipx \
+    PIPX_BIN_DIR=/usr/local/bin \
+    PYTHONUNBUFFERED=1 \
+    STREAM_SAVE_DATA=/data \
+    TELEGRAM_MAX_UPLOAD_MB=50
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        ffmpeg \
+        nodejs \
+        python3 \
+        python3-venv \
+        pipx \
+        tini \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pipx install yt-dlp \
+    && pipx install spotdl \
+    && rm -rf /root/.cache/pip
+
+ARG VERSION=dev
+ENV STREAM_SAVE_VERSION=${VERSION}
+
+WORKDIR /app
+COPY . /app
+
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin bot \
+    && mkdir -p /data \
+    && chown -R bot:bot /data \
+    && chmod +x /app/bin/stream-save-bot.js
+
+USER bot
+VOLUME ["/data"]
+
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/tini", "--", "node", "/app/bin/stream-save-bot.js"]

@@ -313,7 +313,7 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
 
     if (source.kind === 'progressive') {
       const quality = entry.qualityId
-        ? { id: entry.qualityId }
+        ? pickQuality(source, entry.qualityId) || { id: entry.qualityId }
         : source.qualities[0];
       const { opened } = await openProgressiveResolved(source, quality, {
         fetchImpl: jobFetch,
@@ -354,7 +354,7 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
     }
 
     const quality = entry.qualityId
-      ? { id: entry.qualityId }
+      ? pickQuality(source, entry.qualityId) || { id: entry.qualityId }
       : opts.quality
         ? pickQuality(source, opts.quality)
         : source.qualities[0];

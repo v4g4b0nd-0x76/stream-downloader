@@ -18,6 +18,7 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 - **YouTube chapters** — detects chapters or timestamped descriptions and queues each time range as its own file, with per-chapter and download-all actions
 - **Spotify tracks / albums / playlists / artist pages** — detects Spotify pages and downloads through the optional spotDL bridge, with Spotify cover art and tags, MP3/M4A/Opus/FLAC and per-track progress
 - **Telegram handoff** — copy a page link and open @MegaSaverBot; the bot downloads server-side and sends the file in Telegram, with no local save
+- **Self-hosted Telegram bot** — single-user bot for a VPS or cheap server: token + username allowlist, `/quality`, `/format`, `/version`, Docker image, and standalone binary
 - **SOCKS5 / SOCKS4 / HTTP proxy** — optional browser proxy with IP test (gear → options)
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
 - **Shared engine + CLI/TUI** — the same engine runs in the extension and in a dependency-free terminal client
@@ -211,6 +212,31 @@ not save it locally.
 - Fully automatic delivery would require your own Telegram bot/server. The
   extension cannot send messages as your account to a third-party bot.
 
+## Self-hosted Telegram bot
+
+You can run your own single-user bot instead of handing links to
+@MegaSaverBot. It accepts a BotFather token and one `@username` (or numeric
+id); every other message is ignored. Send a link and it downloads with the same
+engine/native bridge, replies with a live progress message, uploads the file as
+video/audio/document, and deletes its temp copy.
+
+```bash
+TELEGRAM_BOT_TOKEN='123456789:AA…' TELEGRAM_ALLOWED_USER='@you' npm run bot
+
+docker build -f Dockerfile.bot -t stream-save-bot .
+docker run -d --name stream-save-bot --restart unless-stopped \
+  -e TELEGRAM_BOT_TOKEN='123456789:AA…' \
+  -e TELEGRAM_ALLOWED_USER='@you' \
+  stream-save-bot
+```
+
+Commands: `/start`, `/help`, `/quality [720p]`, `/format [mp3]`, `/version`,
+`/id`. Long polling needs no inbound ports. Telegram's cloud Bot API caps bot
+uploads at 50 MB; lower the quality or use audio for longer videos. For servers
+without Docker, `npm run build:bot` produces a `stream-save-bot` binary (also
+attached to releases) that only needs Python 3 and ffmpeg. See the
+[Telegram bot guide](docs/TELEGRAM-BOT.md).
+
 ## Install — Chrome / Edge / Brave / Chromium
 
 1. Clone or download this repo.
@@ -261,8 +287,9 @@ manifest.json          # MV3 — Chrome + Firefox
 background.js          # Extension orchestration (tabs, storage, queue)
 popup/                 # Extension UI
 engine/                # Shared isomorphic engine API
-cli/ + bin/            # Dependency-free CLI/TUI
-docs/                  # Usage, CLI, engine guides + screenshots
+cli/ + bin/            # Dependency-free CLI/TUI + Telegram bot entry
+bot/                   # Self-hosted Telegram bot (polling, commands, uploads)
+docs/                  # Usage, CLI, engine, Telegram bot guides + screenshots
 lib/                   # Shared pure helpers (parser, detection, Spotify, sizes)
 download/              # HLS segment fetch, AES-128, concat muxer
 scripts/               # yt-dlp/spotDL native messaging host + installer

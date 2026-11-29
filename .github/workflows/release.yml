@@ -76,9 +76,40 @@ jobs:
           path: stream-save-${{ matrix.name }}.${{ matrix.ext }}
           if-no-files-found: error
 
+  build-bot:
+    name: bot-linux-x64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build Telegram bot binary
+        run: npm run build:bot -- --outdir dist-bot
+
+      - name: Assemble bot package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p package-bot
+          cp dist-bot/stream-save-bot package-bot/
+          curl -fsSL -o package-bot/yt-dlp \
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+          chmod +x package-bot/stream-save-bot package-bot/yt-dlp
+          cp scripts/REQUIREMENTS.txt package-bot/
+          tar -czf stream-save-bot-linux-x64.tar.gz -C package-bot .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stream-save-bot-linux-x64
+          path: stream-save-bot-linux-x64.tar.gz
+          if-no-files-found: error
+
   release:
     name: Publish release
-    needs: build
+    needs: [build, build-bot]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -101,6 +132,7 @@ jobs:
             | --- | --- |
             | Linux x64 | `stream-save-linux-x64.tar.gz` |
             | Windows x64 | `stream-save-windows-x64.zip` |
+            | Linux x64 (Telegram bot) | `stream-save-bot-linux-x64.tar.gz` |
 
             macOS archives are not published from CI (hosted macOS runners are
             unavailable for this private repository). Build locally with
@@ -124,6 +156,19 @@ jobs:
 
             Direct HLS/progressive links work without the native tooling.
             See `REQUIREMENTS.txt` in the archive for details.
+
+            ## Telegram bot
+
+            `stream-save-bot` is a self-hosted, single-user bot. It needs a
+            BotFather token and your `@username` (or numeric id):
+
+            ```sh
+            TELEGRAM_BOT_TOKEN='123:AA…' TELEGRAM_ALLOWED_USER='@you' ./stream-save-bot
+            ```
+
+            Commands: `/start`, `/help`, `/quality`, `/format`, `/version`,
+            `/id`. See `docs/TELEGRAM-BOT.md` in the repository for the Docker
+            image, systemd unit, and the 50 MB Bot API upload limit.
 
             ## Usage
 

@@ -2,7 +2,8 @@
 .gitignore
 .github
 node_modules
-dist
+dist/
+dist-*/
 web-ext-artifacts
 .chrome-ext-profile
 .commandcode

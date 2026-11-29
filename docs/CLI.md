@@ -235,6 +235,8 @@ Only YouTube video/playlist links are offered by the CLI handoff. MegaSaverBot
 supports YouTube, Instagram, TikTok and Pinterest; Spotify and direct HLS/media
 URLs are rejected. Fully automatic delivery would need your own Telegram
 bot/server, because a terminal client cannot message a third-party bot as you.
+The repo now ships one: see the [Telegram bot guide](TELEGRAM-BOT.md) for
+`npm run bot`, `Dockerfile.bot`, and the `stream-save-bot` binary.
 
 ## YouTube chapters
 

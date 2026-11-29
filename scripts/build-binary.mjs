@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * Build the standalone `stream-save` binary with Node SEA.
+ * Build a standalone Node SEA binary.
  *
- * Usage: node scripts/build-binary.mjs [--outdir dist]
+ * Usage:
+ *   node scripts/build-binary.mjs [--outdir dist] [--bot]
  *
- * Requires Node 20+ (SEA), and fetches esbuild + postject via npx the first
- * time. The Python native host is embedded in the binary and extracted to
- * ~/.cache/stream-save at runtime.
+ * Without --bot this builds `stream-save` (CLI/TUI); with --bot it builds
+ * `stream-save-bot` (Telegram bot). Requires Node 20+ (SEA), and fetches
+ * esbuild + postject via npx the first time.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -17,8 +18,19 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const args = process.argv.slice(2);
 const outIndex = args.indexOf('--outdir');
+const isBot = args.includes('--bot');
 const outDir = path.resolve(
-  outIndex === -1 ? path.join(root, 'dist') : args[outIndex + 1],
+  outIndex === -1
+    ? path.join(root, isBot ? 'dist-bot' : 'dist')
+    : args[outIndex + 1],
+);
+
+const target = isBot
+  ? { entry: 'sea-bot-entry.js', bundle: 'stream-save-bot.cjs', name: 'stream-save-bot' }
+  : { entry: 'sea-entry.js', bundle: 'stream-save.cjs', name: 'stream-save' };
+
+const pkg = JSON.parse(
+  fs.readFileSync(path.join(root, 'package.json'), 'utf8'),
 );
 
 const ESBUILD_VERSION = '0.24.2';
@@ -36,18 +48,19 @@ const run = (cmd, cmdArgs, options = {}) =>
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
-const bundle = path.join(outDir, 'stream-save.cjs');
-console.log('> bundling CLI');
+const bundle = path.join(outDir, target.bundle);
+console.log(`> bundling ${isBot ? 'Telegram bot' : 'CLI'}`);
 run(NPX, [
   '--yes',
   `esbuild@${ESBUILD_VERSION}`,
-  path.join(root, 'scripts', 'sea-entry.js'),
+  path.join(root, 'scripts', target.entry),
   '--bundle',
   '--platform=node',
   '--format=cjs',
   '--target=node20',
   '--outfile=' + bundle,
   '--loader:.py=text',
+  `--define:__STREAM_SAVE_VERSION__=${JSON.stringify(pkg.version || 'dev')}`,
   '--log-level=warning',
 ]);
 
@@ -65,7 +78,8 @@ fs.writeFileSync(
 console.log('> generating SEA blob');
 run(process.execPath, ['--experimental-sea-config', seaConfig]);
 
-const name = process.platform === 'win32' ? 'stream-save.exe' : 'stream-save';
+const name =
+  process.platform === 'win32' ? `${target.name}.exe` : target.name;
 const binary = path.join(outDir, name);
 fs.copyFileSync(process.execPath, binary);
 fs.chmodSync(binary, 0o755);
