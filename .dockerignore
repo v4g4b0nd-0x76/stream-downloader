@@ -1,0 +1,16 @@
+.git
+.gitignore
+.github
+node_modules
+dist
+web-ext-artifacts
+.chrome-ext-profile
+.commandcode
+screenshots
+*.log
+*.mp4
+*.m4v
+*.webm
+*.mkv
+*.mov
+.DS_Store

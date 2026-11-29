@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Container entrypoint: pick the classic CLI or the full-screen TUI.
+set -euo pipefail
+
+APP_DIR="${STREAM_SAVE_DIR:-/app}"
+ENTRY="$APP_DIR/bin/stream-save.js"
+NODE="${NODE_BIN:-node}"
+
+interactive() {
+  [ -t 0 ] && [ -t 1 ]
+}
+
+usage() {
+  cat <<'EOF'
+Usage: stream-save [cli|tui] [options] [url ...]
+       stream-save bash
+
+  cli    Classic prompt CLI (default when a URL or option is given)
+  tui    Full-screen TUI (default with no arguments on a TTY)
+  bash   Open a shell (use -it)
+  help   Show the CLI options
+
+Examples:
+  docker run -it --rm -v "$PWD/downloads:/downloads" IMAGE cli "<url>" -q 720p
+  docker run -it --rm -v "$PWD/downloads:/downloads" IMAGE tui
+  docker run -it --rm -v "$PWD/downloads:/downloads" IMAGE bash
+EOF
+}
+
+if [ "$#" -eq 0 ]; then
+  if interactive; then
+    exec "$NODE" "$ENTRY" --tui
+  fi
+  exec "$NODE" "$ENTRY" --cli
+fi
+
+case "$1" in
+  cli)
+    shift
+    exec "$NODE" "$ENTRY" --cli "$@"
+    ;;
+  tui)
+    shift
+    exec "$NODE" "$ENTRY" --tui "$@"
+    ;;
+  --cli)
+    exec "$NODE" "$ENTRY" --cli "${@:2}"
+    ;;
+  --tui)
+    exec "$NODE" "$ENTRY" --tui "${@:2}"
+    ;;
+  bash|sh)
+    shell="$1"
+    shift
+    exec "$shell" "$@"
+    ;;
+  help)
+    shift
+    exec "$NODE" "$ENTRY" --help "$@"
+    ;;
+  usage)
+    usage
+    ;;
+  *)
+    # A URL or CLI option means a one-shot classic CLI run.
+    exec "$NODE" "$ENTRY" --cli "$@"
+    ;;
+esac

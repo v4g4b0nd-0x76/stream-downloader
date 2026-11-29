@@ -69,6 +69,31 @@ Telegram.
 - [CLI guide](docs/CLI.md) — commands, TUI flow, options, examples
 - [Engine architecture](docs/ENGINE.md) — shared API, platform adapters, web-server notes
 
+### Docker
+
+The image is Debian slim with Node, ffmpeg, Python, yt-dlp, and spotDL
+preinstalled. The entrypoint picks the CLI or TUI from the input:
+
+```bash
+docker build -t stream-save .
+
+# No arguments on a TTY → full-screen TUI; otherwise the classic CLI.
+docker run -it --rm -v "$PWD/downloads:/downloads" stream-save
+
+# Explicit modes, plus a URL/options shorthand that uses the classic CLI.
+docker run -it --rm -v "$PWD/downloads:/downloads" stream-save tui
+docker run -it --rm -v "$PWD/downloads:/downloads" stream-save cli "<url>" -q 720p
+docker run -it --rm -v "$PWD/downloads:/downloads" stream-save "<url>" --yes
+
+# Shell inside the image (same commands: stream-save cli|tui …).
+docker run -it --rm -v "$PWD/downloads:/downloads" stream-save bash
+```
+
+Files land in `/downloads`, so mount it. YouTube/Spotify downloads need network
+access, and the TUI needs `-it`. With no host mount the file only lives inside
+the container. A detached `--background` download dies when its container
+exits, so start it from `stream-save bash` inside a container you keep running.
+
 ## How downloads work (no ffmpeg)
 
 | HLS segment type | Output | Method |
