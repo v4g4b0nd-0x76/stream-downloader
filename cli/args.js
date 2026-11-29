@@ -31,6 +31,7 @@ export function parseArgs(argv = []) {
     playlist: null,
     referer: '',
     proxy: '',
+    background: null,
     concurrency: 6,
     retries: 3,
     queue: '',
@@ -145,6 +146,12 @@ export function parseArgs(argv = []) {
       case '--referer':
         opts.referer = next();
         break;
+      case '--background':
+        opts.background = true;
+        break;
+      case '--no-background':
+        opts.background = false;
+        break;
       case '--proxy':
         opts.proxy = next();
         break;
@@ -207,6 +214,9 @@ export function parseArgs(argv = []) {
     }
     if (opts.list) {
       throw new Error('--list applies to a single URL, not a queue');
+    }
+    if (opts.background) {
+      throw new Error('--background applies to a single download, not a queue');
     }
     if (opts.out) {
       throw new Error(

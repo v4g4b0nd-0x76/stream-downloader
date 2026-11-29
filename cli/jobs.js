@@ -95,6 +95,106 @@ export async function safeNativeCheck(native) {
 }
 
 /**
+ * @param {typeof fetch} fetchImpl
+ * @param {Record<string,string>} [headers]
+ * @returns {typeof fetch}
+ */
+export function withFetchHeaders(fetchImpl, headers = {}) {
+  if (!headers || Object.keys(headers).length === 0) return fetchImpl;
+  return (input, init = {}) =>
+    fetchImpl(input, { ...init, headers: { ...(init.headers || {}), ...headers } });
+}
+
+/**
+ * Referer for a source resolved from a watch page, unless the caller already
+ * set one (`--referer` wins).
+ *
+ * @param {object} source
+ * @param {Record<string,string>} [headers]
+ * @returns {Record<string,string>|null}
+ */
+export function sourceRefererHeaders(source, headers = {}) {
+  if (headers?.Referer || headers?.referer) return null;
+  const referer = source?.referer || source?.pageUrl || '';
+  return referer ? { Referer: referer } : null;
+}
+
+/**
+ * Open a progressive source, re-resolving its page once if the signed CDN URL
+ * has expired (HTTP 403) since inspection.
+ *
+ * @param {object} source
+ * @param {{ id?: string, height?: number }|null} quality
+ * @param {{ fetchImpl?: typeof fetch, headers?: Record<string,string>, signal?: AbortSignal }} [options]
+ * @returns {Promise<{ source: object, opened: object }>}
+ */
+export async function openProgressiveResolved(source, quality, options = {}) {
+  const { fetchImpl = fetch, headers, signal } = options;
+  const mediaUrl = quality?.id || source.url;
+
+  try {
+    return {
+      source,
+      opened: await openProgressive(mediaUrl, { fetchImpl, signal }),
+    };
+  } catch (err) {
+    if (!source.pageUrl || !/HTTP 403\b/.test(String(err?.message || ''))) {
+      throw err;
+    }
+    const fresh = await inspectSource(source.pageUrl, {
+      fetchImpl,
+      headers,
+      signal,
+    });
+    const height = Number(quality?.height) || 0;
+    const next =
+      (height && fresh.qualities.find((q) => Number(q.height) === height)) ||
+      fresh.qualities[0];
+    const nextUrl = next?.id || fresh.url;
+    if (nextUrl === mediaUrl) throw err;
+    return {
+      source: fresh,
+      opened: await openProgressive(nextUrl, { fetchImpl, signal }),
+    };
+  }
+}
+
+/**
+ * Arguments for a detached background worker. The watch page is passed instead
+ * of the signed media URL when known, so the worker resolves a fresh token.
+ *
+ * @param {object} options
+ * @param {object} options.source
+ * @param {object} [options.choice]
+ * @param {string} [options.outPath]
+ * @param {Record<string,string>} [options.headers]
+ * @returns {string[]}
+ */
+export function buildBackgroundArgs({
+  source,
+  choice = {},
+  outPath = '',
+  headers = {},
+}) {
+  const args = ['--cli', '--download', '--yes', '--no-background'];
+  args.push(String(source.pageUrl || source.url));
+
+  if (outPath) args.push('--out', outPath);
+  if (choice.format) args.push('--format', choice.format);
+
+  const label = String(choice.quality?.label || '').trim();
+  if (label && !/^(original|auto|source)$/i.test(label)) {
+    args.push('--quality', label);
+  }
+
+  const referer =
+    headers?.Referer || headers?.referer || source.referer || source.pageUrl;
+  if (referer) args.push('--referer', referer);
+
+  return args;
+}
+
+/**
  * Build the per-entry download job used by the queue scheduler and the TUI.
  * Entry overrides (format/qualityId/bitrate/chapter/title) win over global
  * option defaults so chapter children inherit their parent's choices.
@@ -104,6 +204,10 @@ export async function safeNativeCheck(native) {
 export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeInfo }) {
   return async function runJob(entry, { signal, onProgress }) {
     const source = await inspectSource(entry.url, { fetchImpl, headers });
+    const refererHeaders = sourceRefererHeaders(source, headers);
+    const jobFetch = refererHeaders
+      ? withFetchHeaders(fetchImpl, refererHeaders)
+      : fetchImpl;
     await fs.promises.mkdir(entry.outDir, { recursive: true });
     const jobId = `job-${entry.index ?? 0}-${Date.now()}`;
 
@@ -208,12 +312,19 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
     }
 
     if (source.kind === 'progressive') {
-      const opened = await openProgressive(source.url, { fetchImpl, signal });
+      const quality = entry.qualityId
+        ? { id: entry.qualityId }
+        : source.qualities[0];
+      const { opened } = await openProgressiveResolved(source, quality, {
+        fetchImpl: jobFetch,
+        headers,
+        signal,
+      });
       if (!opened.response.body) {
         throw new Error('The server returned no readable body');
       }
       const suggested = suggestProgressiveFilename(
-        source.url,
+        opened.url,
         opened.contentType || source.contentType,
       );
       const outPath = path.join(entry.outDir, suggested);
@@ -258,7 +369,7 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
       retries: opts.retries,
       filename,
       onProgress,
-      fetchImpl,
+      fetchImpl: jobFetch,
       signal,
     });
     const outPath = path.join(entry.outDir, result.filename);

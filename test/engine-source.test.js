@@ -110,6 +110,49 @@ describe('engine source inspection', () => {
     assert.ok(source.bitrates.some((b) => b.id === '256k'));
   });
 
+  it('resolves a watch page to its freshest signed media URLs', async () => {
+    const html = `<html><head><title>Clip.mp4 - Site.com</title></head><body>
+      <script>
+        var sources = [
+          "https://cdn.test/212/63/34/6334885/clip-mp4-480p.mp4?secure=FRESH==,1795769240",
+          "https://cdn.test/212/63/34/6334885/clip-mp4-360p.mp4?secure=FRESH==,1795769240"
+        ];
+      </script></body></html>`;
+
+    const fetchImpl = async (url, init = {}) => {
+      if (init.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (String(url).startsWith('https://cdn.test/')) {
+        return new Response(null, {
+          status: 206,
+          headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-0/999' },
+        });
+      }
+      return new Response(html, {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    };
+
+    const source = await inspectSource(
+      'https://www.site.test/videos/Clip/video6334885',
+      { fetchImpl },
+    );
+
+    assert.equal(source.kind, 'progressive');
+    assert.equal(source.pageUrl, 'https://www.site.test/videos/Clip/video6334885');
+    assert.equal(source.referer, source.pageUrl);
+    assert.equal(source.title, 'Clip');
+    assert.equal(source.qualities.length, 2);
+    assert.equal(source.qualities[0].label, '480p');
+    assert.ok(source.qualities[0].id.includes('clip-mp4-480p.mp4'));
+    assert.equal(pickQuality(source, '360p').height, 360);
+  });
+
   it('rejects HTML pages that are not direct media', async () => {
     const fetchImpl = async () =>
       new Response('<html>not media</html>', {

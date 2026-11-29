@@ -129,6 +129,20 @@ export function chooseDefaults(source, opts) {
 }
 
 /**
+ * Human label for the selected quality id. HLS variants and page-resolved
+ * media use the URL as their id, so never print the raw id.
+ * @param {object} item
+ */
+export function selectedQualityLabel(item) {
+  const id = String(item?.choice?.qualityId || '');
+  if (!id) return '';
+  const quality = item?.source?.qualities?.find(
+    (candidate) => String(candidate.id) === id,
+  );
+  return quality?.label || id;
+}
+
+/**
  * @param {object} item
  */
 export function choiceLabel(item) {
@@ -136,7 +150,7 @@ export function choiceLabel(item) {
   if (!choice) return '';
   const parts = [formatLabel(choice.format)];
   const audioOnly = ['mp3', 'm4a', 'opus', 'flac'].includes(choice.format);
-  if (choice.qualityId && !audioOnly) parts.push(String(choice.qualityId));
+  if (choice.qualityId && !audioOnly) parts.push(selectedQualityLabel(item));
   if (choice.bitrate && item.source?.kind === 'spotify') {
     parts.push(String(choice.bitrate));
   }
@@ -728,7 +742,9 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     }
     logLine(
       `${baseName(item.outDir)} → ${formatLabel(format)}${
-        item.choice.qualityId ? ` · ${item.choice.qualityId}` : ' · audio'
+        item.choice.qualityId
+          ? ` · ${selectedQualityLabel(item)}`
+          : ' · audio'
       }`,
     );
     requestRender();
@@ -869,7 +885,7 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       logLine(`format → ${formatLabel(format)}`);
     } else if (focus === 'quality' && item.source?.qualities?.length) {
       item.choice.qualityId = item.source.qualities[item.selQuality].id;
-      logLine(`quality → ${item.choice.qualityId}`);
+      logLine(`quality → ${selectedQualityLabel(item)}`);
     } else if (focus === 'chapters' && item.chapters.length) {
       enqueueChapter(item, item.selChapter);
     }
@@ -1112,7 +1128,9 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       ),
     );
     const choiceParts = [`format ${formatLabel(choice.format) || '—'}`];
-    if (!audioOnly && choice.qualityId) choiceParts.push(`quality ${choice.qualityId}`);
+    if (!audioOnly && choice.qualityId) {
+      choiceParts.push(`quality ${selectedQualityLabel(item)}`);
+    }
     if (choice.bitrate && item.source?.kind === 'spotify') choiceParts.push(choice.bitrate);
     rows.push(choiceParts.join(' · '));
     rows.push(

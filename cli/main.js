@@ -9,6 +9,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
@@ -20,7 +22,6 @@ import {
 } from '../engine/source.js';
 import { downloadHls } from '../engine/hls.js';
 import {
-  openProgressive,
   suggestProgressiveFilename,
 } from '../engine/progressive.js';
 import { createNodeNativeBridge } from '../engine/native-node.js';
@@ -50,6 +51,10 @@ import {
   inspectSelectedHls,
   sanitizeBase,
   hlsExtension,
+  openProgressiveResolved,
+  sourceRefererHeaders,
+  withFetchHeaders,
+  buildBackgroundArgs,
 } from './jobs.js';
 import {
   createPrompter,
@@ -65,17 +70,89 @@ import {
 } from './tui.js';
 
 /**
- * Inject a Referer (or other headers) into every engine fetch.
+ * Browser-like defaults: several video CDNs reject Node/undici requests or
+ * hotlink-check the Referer, even when the same URL works in a browser.
+ */
+const BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: '*/*',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+/**
+ * Inject browser defaults plus a Referer (or other headers) into every engine
+ * fetch. Explicit per-request headers still win.
  * @param {Record<string,string>} headers
  * @returns {typeof fetch}
  */
 function makeFetch(headers = {}) {
-  if (!headers || Object.keys(headers).length === 0) return fetch;
+  const defaults = { ...BROWSER_HEADERS, ...(headers || {}) };
   return (input, init = {}) =>
     fetch(input, {
       ...init,
-      headers: { ...headers, ...(init.headers || {}) },
+      headers: { ...defaults, ...(init.headers || {}) },
     });
+}
+
+/**
+ * Marks a detached background worker so it never prompts or re-spawns, and
+ * stays quiet until the download finishes.
+ */
+const BACKGROUND_ENV = 'STREAM_SAVE_BACKGROUND_WORKER';
+
+/** Silent stand-in for the progress bar inside a background worker. */
+const SILENT_PROGRESS = Object.freeze({
+  start() {},
+  update() {},
+  finish() {},
+  fail() {},
+});
+
+/**
+ * @returns {boolean}
+ */
+function isBackgroundWorker() {
+  return process.env[BACKGROUND_ENV] === '1';
+}
+
+/**
+ * Whether this download should run in a detached worker.
+ *
+ * @param {object} opts
+ * @param {object} prompter
+ * @returns {Promise<boolean>}
+ */
+async function resolveBackgroundChoice(opts, prompter) {
+  if (opts.backgroundWorker) return false;
+  if (opts.background === true) {
+    if (!process.stdout.isTTY) {
+      throw new Error(
+        '--background needs an interactive terminal (stdout is not a TTY)',
+      );
+    }
+    return true;
+  }
+  if (opts.background === false || !opts.interactive || opts.json) return false;
+  return prompter.confirm('Run this download in the background?', false);
+}
+
+/**
+ * Start the same download in a detached process that keeps writing to this
+ * terminal, so the result appears here when it finishes.
+ *
+ * @param {object} options
+ * @returns {import('node:child_process').ChildProcess}
+ */
+function spawnBackgroundDownload(options) {
+  const entry = fileURLToPath(new URL('../bin/stream-save.js', import.meta.url));
+  const child = spawn(process.execPath, [entry, ...buildBackgroundArgs(options)], {
+    detached: true,
+    stdio: ['ignore', process.stdout, process.stderr],
+    env: { ...process.env, [BACKGROUND_ENV]: '1' },
+  });
+  child.unref();
+  return child;
 }
 
 /**
@@ -274,26 +351,55 @@ async function chooseSpotify(source, opts, prompter, canPrompt) {
  * @param {object} options
  */
 async function runDirect(options) {
-  const { source, choice, opts, prompter, signal, fetchImpl } = options;
-  const bar = new ProgressBar({ interactive: opts.interactive });
+  const { source, choice, opts, prompter, signal, fetchImpl, headers } = options;
+  const isProgressive = source.kind === 'progressive';
+  const quality = choice.quality || source.qualities[0];
+  const suggested = isProgressive
+    ? suggestProgressiveFilename(source.url, source.contentType || '')
+    : `${sanitizeBase(source.title)}.${hlsExtension(source, choice.format)}`;
+  const outPath = resolveDirectOut(opts.out, suggested, opts.outDir);
 
-  if (source.kind === 'progressive') {
-    const opened = await openProgressive(source.url, { fetchImpl, signal });
-    const suggested = suggestProgressiveFilename(
-      source.url,
-      opened.contentType || source.contentType,
-    );
-    const outPath = resolveDirectOut(opts.out, suggested, opts.outDir);
+  if (opts.interactive) {
+    const ok = await prompter.confirm(`Download to ${outPath}?`);
+    if (!ok) return { cancelled: true };
+  } else if (!opts.yes) {
+    throw new Error('Refusing to download without --yes in non-interactive mode');
+  }
+
+  if (await resolveBackgroundChoice(opts, prompter)) {
+    const child = spawnBackgroundDownload({ source, choice, outPath, headers });
+    if (opts.json) {
+      process.stdout.write(
+        `${JSON.stringify({ ok: true, background: true, pid: child.pid, path: outPath })}\n`,
+      );
+    } else {
+      process.stderr.write(
+        `${paint('amber', '↗')} background download started (pid ${child.pid})\n`,
+      );
+      process.stderr.write(
+        `  ${paint('dim', `the result prints here when it finishes: ${outPath}`)}\n`,
+      );
+    }
+    return { background: true, path: outPath, pid: child.pid };
+  }
+
+  const bar = opts.backgroundWorker
+    ? SILENT_PROGRESS
+    : new ProgressBar({ interactive: opts.interactive });
+  const refererHeaders = sourceRefererHeaders(source, headers);
+  const mediaFetch = refererHeaders
+    ? withFetchHeaders(fetchImpl, refererHeaders)
+    : fetchImpl;
+
+  if (isProgressive) {
+    const { opened } = await openProgressiveResolved(source, quality, {
+      fetchImpl: mediaFetch,
+      headers,
+      signal,
+    });
 
     if (!opened.response.body) {
       throw new Error('The server returned no readable body');
-    }
-
-    if (opts.interactive) {
-      const ok = await prompter.confirm(`Download to ${outPath}?`);
-      if (!ok) return { cancelled: true };
-    } else if (!opts.yes) {
-      throw new Error('Refusing to download without --yes in non-interactive mode');
     }
 
     bar.start('Starting media download…');
@@ -327,25 +433,22 @@ async function runDirect(options) {
     );
 
     bar.finish(`Saved ${formatBytes(loaded)}`);
-    printResult(
-      {
-        ok: true,
-        kind: 'progressive',
-        path: outPath,
-        bytes: loaded,
-        contentType: opened.contentType,
-      },
-      opts.json,
-    );
+    if (!opts.backgroundWorker) {
+      printResult(
+        {
+          ok: true,
+          kind: 'progressive',
+          path: outPath,
+          bytes: loaded,
+          contentType: opened.contentType,
+        },
+        opts.json,
+      );
+    }
     return { path: outPath, bytes: loaded };
   }
 
-  const quality = choice.quality || source.qualities[0];
-  const extension = hlsExtension(source, choice.format);
-  const suggested = `${sanitizeBase(source.title)}.${extension}`;
-  const outPath = resolveDirectOut(opts.out, suggested, opts.outDir);
-
-  const detail = await inspectSelectedHls(source, quality, fetchImpl, signal);
+  const detail = await inspectSelectedHls(source, quality, mediaFetch, signal);
   const facts = [];
   if (detail.duration) facts.push(`duration ${formatDuration(detail.duration)}`);
   if (detail.size) {
@@ -353,15 +456,8 @@ async function runDirect(options) {
       `estimated ${formatBytes(detail.size)} at ${formatBitrate(quality.bandwidth)}`,
     );
   }
-  if (facts.length) {
+  if (facts.length && !opts.backgroundWorker) {
     process.stderr.write(`\n  ${paint('dim', facts.join(' · '))}\n`);
-  }
-
-  if (opts.interactive) {
-    const ok = await prompter.confirm(`Download to ${outPath}?`);
-    if (!ok) return { cancelled: true };
-  } else if (!opts.yes) {
-    throw new Error('Refusing to download without --yes in non-interactive mode');
   }
 
   bar.start('Preparing HLS download…');
@@ -373,7 +469,7 @@ async function runDirect(options) {
     retries: opts.retries,
     filename: path.basename(outPath),
     onProgress: (progress) => bar.update(progress),
-    fetchImpl,
+    fetchImpl: mediaFetch,
     signal,
   });
 
@@ -394,19 +490,21 @@ async function runDirect(options) {
 
   bar.finish(`Saved ${formatBytes(result.bytes)}`);
   printWarnings(result.warnings || []);
-  printResult(
-    {
-      ok: true,
-      kind: 'hls',
-      path: outPath,
-      bytes: result.bytes,
-      format: result.format,
-      segments: result.segmentCount,
-      complete: result.complete,
-      warnings: result.warnings || [],
-    },
-    opts.json,
-  );
+  if (!opts.backgroundWorker) {
+    printResult(
+      {
+        ok: true,
+        kind: 'hls',
+        path: outPath,
+        bytes: result.bytes,
+        format: result.format,
+        segments: result.segmentCount,
+        complete: result.complete,
+        warnings: result.warnings || [],
+      },
+      opts.json,
+    );
+  }
   return { path: outPath, bytes: result.bytes };
 }
 
@@ -795,6 +893,17 @@ export async function main(argv = process.argv.slice(2)) {
     return 0;
   }
 
+  const backgroundWorker = isBackgroundWorker();
+  const startedAt = Date.now();
+  if (backgroundWorker) {
+    opts.interactive = false;
+    opts.background = false;
+    opts.backgroundWorker = true;
+    // The terminal may close while the detached download is still running.
+    process.stdout.on('error', () => {});
+    process.stderr.on('error', () => {});
+  }
+
   // The prompter owns a terminal-mode readline interface that would redraw
   // every keypress over the TUI's raw-mode screen, so it is created only for
   // the classic flows.
@@ -822,7 +931,8 @@ export async function main(argv = process.argv.slice(2)) {
       !opts.list &&
       !opts.telegram &&
       !opts.chapters &&
-      !opts.chapter;
+      !opts.chapter &&
+      !opts.background;
     if (wantsTui) {
       try {
         return await runTuiApp(opts, {
@@ -865,6 +975,12 @@ export async function main(argv = process.argv.slice(2)) {
 
     const source = await inspectSource(opts.url, { fetchImpl, headers });
 
+    if (opts.background && source.requiresNative) {
+      throw new Error(
+        '--background supports direct HLS/progressive downloads only',
+      );
+    }
+
     if ((opts.chapters || opts.chapter) && source.kind !== 'youtube') {
       throw new Error(
         'Chapter downloads are only available for a single YouTube video.',
@@ -887,7 +1003,7 @@ export async function main(argv = process.argv.slice(2)) {
         return 0;
       }
     }
-    if (!opts.list && !opts.json) {
+    if (!opts.list && !opts.json && !opts.backgroundWorker) {
       printHeader(source);
     }
 
@@ -946,14 +1062,23 @@ export async function main(argv = process.argv.slice(2)) {
         native,
       });
     } else {
-      await runDirect({
+      const outcome = await runDirect({
         source,
         choice,
         opts,
         prompter,
         signal: controller.signal,
         fetchImpl,
+        headers,
       });
+      if (backgroundWorker && outcome?.path) {
+        const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000);
+        process.stdout.write(
+          `${paint('green', '✔')} background download finished · ${outcome.path} · ${formatBytes(
+            outcome.bytes,
+          )} · ${formatDuration(elapsed)}\n`,
+        );
+      }
     }
 
     return 0;
@@ -971,7 +1096,8 @@ export async function main(argv = process.argv.slice(2)) {
         `${JSON.stringify({ ok: false, error: message }, null, 2)}\n`,
       );
     }
-    process.stderr.write(`${paint('red', '✖')} ${message}\n`);
+    const prefix = backgroundWorker ? 'background download failed: ' : '';
+    process.stderr.write(`${paint('red', '✖')} ${prefix}${message}\n`);
     return 1;
   } finally {
     process.off('SIGINT', onSigint);

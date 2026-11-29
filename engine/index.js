@@ -63,6 +63,12 @@ export {
 } from '../lib/smart-detect.js';
 
 export {
+  extractPageMedia,
+  qualityFromUrl,
+  pageMediaId,
+} from '../lib/page-media.js';
+
+export {
   parseSpotifyUrl,
   spotifyLabel,
   createSpotifyFormats,

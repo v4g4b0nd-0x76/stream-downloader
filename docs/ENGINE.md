@@ -49,6 +49,13 @@ if (source.requiresNative === 'ytdlp') {
 }
 ```
 
+Watch pages work too. When the URL returns HTML, `inspectSource` extracts the
+embedded progressive/HLS URLs (signed CDN links deduped by path, unrelated ids
+filtered out) and returns a normal `progressive`/`hls` source with
+`pageUrl`/`referer` set. Send that `referer` when downloading: the URL's
+`secure=…,<epoch>` suffix is an expiry, so re-inspect the page rather than reuse
+a copied link.
+
 ## Download direct media
 
 ```js

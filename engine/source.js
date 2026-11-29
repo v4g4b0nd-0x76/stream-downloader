@@ -12,6 +12,7 @@ import {
   extractYoutubePlaylistId,
 } from '../lib/smart-detect.js';
 import { parseSpotifyUrl, spotifyLabel, createSpotifyFormats } from '../lib/spotify.js';
+import { extractPageMedia } from '../lib/page-media.js';
 import { inspectPlaylist } from './hls.js';
 import {
   probeProgressive,
@@ -190,6 +191,74 @@ async function looksLikeHls(url, options) {
 }
 
 /**
+ * Resolve a watch page that embeds signed progressive/HLS URLs.
+ *
+ * Signed CDN links expire (the `secure=…,<epoch>` token), so a download should
+ * always resolve them from the page at inspect time rather than reuse a URL
+ * copied out of the network tab.
+ *
+ * @param {object} options
+ * @param {string} options.url
+ * @param {typeof fetch} options.fetchImpl
+ * @param {AbortSignal} [options.signal]
+ * @param {Record<string,string>} [options.headers]
+ */
+async function inspectPageSource({ url, fetchImpl, signal, headers }) {
+  const res = await fetchImpl(url, {
+    headers: {
+      ...headers,
+      Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+    },
+    signal,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching page ${url}`);
+
+  const page = extractPageMedia(await res.text(), url);
+  const progressive = page.items.filter((item) => item.kind === 'progressive');
+  const title = page.title || titleFromUrl(url);
+
+  if (progressive.length) {
+    const primary = progressive[0];
+    return {
+      kind: 'progressive',
+      url: primary.url,
+      pageUrl: url,
+      referer: url,
+      title,
+      type: 'progressive',
+      qualities: progressive.map((item) => ({
+        id: item.url,
+        label: item.label,
+        height: item.height,
+        extension: item.ext,
+        contentType: item.ext === 'webm' ? 'video/webm' : 'video/mp4',
+        sizeBytes: null,
+      })),
+      formats: [...new Set(progressive.map((item) => item.ext))],
+      contentType: primary.ext === 'webm' ? 'video/webm' : 'video/mp4',
+      sizeBytes: null,
+      warnings: [],
+      requiresNative: null,
+    };
+  }
+
+  const playlist = page.items.find((item) => item.kind === 'hls');
+  if (playlist) {
+    const source = await inspectHlsSource({
+      url: playlist.url,
+      fetchImpl,
+      signal,
+    });
+    return { ...source, pageUrl: url, referer: url, title };
+  }
+
+  throw new Error(
+    'That page does not look like a direct media stream — no downloadable media URL was found. ' +
+      'Use a page with an HTML5 player or a direct .m3u8/media link.',
+  );
+}
+
+/**
  * @param {string} url
  * @param {object} options
  * @param {string} [options.spotifyTitle]
@@ -351,6 +420,10 @@ export async function inspectSource(input, options = {}) {
 
   if (isHlsContentType(probe.contentType)) {
     return inspectHlsSource({ url, fetchImpl, signal });
+  }
+
+  if (/^(text\/html|application\/xhtml\+xml)/i.test(probe.contentType)) {
+    return inspectPageSource({ url, fetchImpl, signal, headers });
   }
 
   if (

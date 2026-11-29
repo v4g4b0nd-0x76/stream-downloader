@@ -181,6 +181,24 @@ describe('CLI arguments', () => {
     assert.equal(opts.url, 'https://a.test/1');
   });
 
+  it('tracks --background and --no-background explicitly', () => {
+    assert.equal(parseArgs(['https://x.test']).background, null);
+    assert.equal(parseArgs(['https://x.test', '--background']).background, true);
+    assert.equal(
+      parseArgs(['https://x.test', '--no-background']).background,
+      false,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://a.test/1',
+          'https://a.test/2',
+          '--background',
+        ]),
+      /--background applies to a single download/,
+    );
+  });
+
   it('rejects queue combinations that do not apply', () => {
     assert.throws(
       () => parseArgs(['https://a.test/1', 'https://a.test/2', '--telegram']),

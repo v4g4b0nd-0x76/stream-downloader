@@ -459,6 +459,8 @@ Download:
   --retries <n>                HLS segment retries (default 3)
   --referer <url>              Referer header for direct HLS/media requests
   --proxy <url>                Proxy for YouTube/Spotify native downloads
+  --background                 Download detached; print the result in this console
+  --no-background              Always keep the download in the foreground
   -y, --yes                    Skip confirmation prompts
   -h, --help                   Show this help
 

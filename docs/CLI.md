@@ -194,6 +194,14 @@ Download to ./HLS stream.ts? [Y/n] y
 The final path is written to stdout; the UI and progress go to stderr, so
 output can be piped safely.
 
+Right after confirming the destination, the classic flow asks
+`Run this download in the background? [y/N]`. Answering yes starts the same
+download in a detached worker and returns the prompt immediately; when it
+finishes, the worker prints one line to the same terminal
+(`✔ background download finished · <path> · <size> · <time>`). Flagged runs use
+`--background` or `--no-background` instead of the question. Background mode is
+for direct HLS/progressive downloads and needs a real terminal.
+
 ## Send to Telegram
 
 In the full-screen TUI, press `t` on a YouTube item. In the classic flow the
@@ -363,7 +371,9 @@ Options:
 | `--user-auth` | spotDL Spotify login for private playlists |
 | `--proxy <url>` | Proxy for YouTube/Spotify native downloads |
 | `--playlist` / `--no-playlist` | Force a YouTube list or a single video |
-| `--referer <url>` | Referer header for direct HLS/media requests |
+| `--referer <url>` | Referer header for direct HLS/media requests (page URLs set it automatically) |
+| `--background` | Download in a detached worker; the result prints in the same terminal when it finishes |
+| `--no-background` | Always download in the foreground (skips the prompt) |
 | `--concurrency <n>` | HLS segment concurrency |
 | `--retries <n>` | HLS segment retries |
 | `-y, --yes` | Skip the confirmation prompt |
@@ -431,6 +441,10 @@ and warnings stay on stderr.
 
 ## Troubleshooting
 
+- **HTTP 403 on a copied CDN link**: signed media URLs expire — the tail after
+  `secure=…,` is a Unix timestamp. Pass the watch-page URL instead of the CDN
+  link; the CLI re-resolves the freshest signed URL from the page, sends a
+  browser `User-Agent`/`Referer`, and retries once if the token expires mid-job.
 - `FileNotFoundError` for `youtube-cookies.txt` during audio conversion: yt-dlp
   is reading a bad `--cookies` path from `~/.config/yt-dlp/config`. Fix the path
   or remove the line. The native bridge now warns about missing cookie paths.
