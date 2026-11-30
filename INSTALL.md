@@ -26,7 +26,7 @@ Options are passed as environment variables before `sh`:
 curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" sh
 
 # pin a release instead of latest
-curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | STREAM_SAVE_VERSION=0.3.2 sh
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | STREAM_SAVE_VERSION=0.4.0 sh
 ```
 
 Windows: download `stream-save-windows-x64.zip` from

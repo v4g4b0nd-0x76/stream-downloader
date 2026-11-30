@@ -10,7 +10,7 @@
 #
 # Environment:
 #   PREFIX               install directory (default: ~/.local/bin)
-#   STREAM_SAVE_VERSION  release to install, e.g. 0.3.2 or v0.3.2 (default: latest)
+#   STREAM_SAVE_VERSION  release to install, e.g. 0.4.0 or v0.4.0 (default: latest)
 set -eu
 
 REPO="v4g4b0nd-0x76/stream-downloader"

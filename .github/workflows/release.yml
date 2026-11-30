@@ -148,7 +148,7 @@ jobs:
             `STREAM_SAVE_VERSION` to pin a tag:
 
             ```sh
-            curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.3.2 sh
+            curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.4.0 sh
             ```
 
             ## Install from the archive
