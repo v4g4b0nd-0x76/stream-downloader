@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Browser Video Downloader",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Smart HLS/video detection with quality picker, download options, and optional SOCKS5 proxy",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz4MKWp8TCW3NTiL6xWfTqZFwG1We0yXm7XxFyPLexQAGegd+uUJ0NvHS+nacDeH/pRUvDF0NpQ8HmahhvPZP++Ui50b3liYEnDvEI6D0jKs8fzGBeIKcZm5dzh/lPGY+sY984vMhC1oe+fsoviUR7dZuklAtJQ+be3ONTTz3BesRyv+GkAxUzJE34mapRU/zwBRDfih+YprkjO5yr/mVCjjx3i1NAo22H5uaHigj7AP0+57r8dka8i1OnJQEfdm4mIuaIMBpCLtW588g6qijrjN4/iShGA/kfOtZUXSRyyByhOhHdrQJr+o8/TjPTALo9neEnHcXXo6Dji6X69pkRwIDAQAB",
   "permissions": [
