@@ -4,6 +4,32 @@ Chrome and Firefox extension that watches page network activity for HLS (`.m3u8`
 
 [Usage guide](docs/USAGE.md) · [CLI guide](docs/CLI.md) · [Engine](docs/ENGINE.md) · [Installation](INSTALL.md) · [Troubleshooting](INSTALL.md#troubleshooting)
 
+## Fast install (Linux x64)
+
+Install the CLI/TUI with `yt-dlp` bundled in one command:
+
+```bash
+curl -fsSL https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | sh
+```
+
+or with `wget`:
+
+```bash
+wget -qO- https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | sh
+```
+
+It installs `stream-save` and `yt-dlp` to `~/.local/bin`. Set `PREFIX` to change
+the destination and `STREAM_SAVE_VERSION` to pin a release:
+
+```bash
+curl -fsSL https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.3.2 sh
+```
+
+Then run `stream-save --tui`. Windows users can download
+`stream-save-windows-x64.zip` from [releases](https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases)
+and run `install-binary.ps1`. See [Installation](INSTALL.md#quick-install-one-liner)
+for requirements.
+
 ## Features
 
 - **Scan / Reload** — scan the page without reload, or reload once to catch fresh traffic
@@ -52,7 +78,7 @@ npm run tui -- https://www.youtube.com/watch?v=... --telegram
 `npm run tui` opens the full-screen app and `npm run cli` the classic prompt
 flow; the same flags work with both. Standalone binaries (Linux x64 and
 Windows x64) with `yt-dlp` bundled are attached to
-[releases](https://github.com/v4g4b0nd-0x76/stream-downloader/releases) — see
+[releases](https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases) — see
 [standalone binary](INSTALL.md#standalone-binary-github-releases).
 
 It accepts direct HLS/progressive links, YouTube videos/playlists, and Spotify
