@@ -22,7 +22,7 @@ It installs `stream-save` and `yt-dlp` to `~/.local/bin`. Set `PREFIX` to change
 the destination and `STREAM_SAVE_VERSION` to pin a release:
 
 ```bash
-curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.5.0 sh
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.6.0 sh
 ```
 
 Then run `stream-save --tui`. Windows users can download
