@@ -49,6 +49,11 @@ fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
 const bundle = path.join(outDir, target.bundle);
+const versionModule = path.join(outDir, 'version-inject.js');
+fs.writeFileSync(
+  versionModule,
+  `export const __STREAM_SAVE_VERSION__ = ${JSON.stringify(pkg.version || 'dev')};\n`,
+);
 console.log(`> bundling ${isBot ? 'Telegram bot' : 'CLI'}`);
 run(NPX, [
   '--yes',
@@ -60,7 +65,7 @@ run(NPX, [
   '--target=node20',
   '--outfile=' + bundle,
   '--loader:.py=text',
-  `--define:__STREAM_SAVE_VERSION__=${JSON.stringify(pkg.version || 'dev')}`,
+  '--inject:' + versionModule,
   '--log-level=warning',
 ]);
 
@@ -110,5 +115,6 @@ if (process.platform === 'darwin') {
 fs.rmSync(seaConfig, { force: true });
 fs.rmSync(blob, { force: true });
 fs.rmSync(bundle, { force: true });
+fs.rmSync(versionModule, { force: true });
 
 console.log(`> built ${binary}`);
