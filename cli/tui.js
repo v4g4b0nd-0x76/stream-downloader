@@ -460,6 +460,14 @@ Choices:
   --playlist                   Download a YouTube list from a watch URL
   --no-playlist                Force single YouTube video
 
+Playlists and mixes:
+  --select-tracks              Pick tracks interactively before downloading
+  --tracks <selector>          Scripted selection: 1-5,8 | artist:Justice |
+                               title:love | -title:remix | first:10 | duration:<5m
+                               (join clauses with ";")
+  --list-tracks                Print the playlist/mix entries and exit
+  --track-limit <n>            Max entries to list (default 500)
+
 Download:
   --concurrency <n>            HLS segment concurrency (default 6)
   --retries <n>                HLS segment retries (default 3)

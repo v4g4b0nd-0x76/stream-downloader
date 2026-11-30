@@ -148,7 +148,7 @@ export function createNodeNativeBridge(options = {}) {
             fail(new Error('Download cancelled'));
             return;
           }
-          if (msg.type === 'metadata' || msg.type === 'search') {
+          if (msg.type === 'metadata' || msg.type === 'search' || msg.type === 'playlist') {
             finish(msg);
             return;
           }
@@ -263,6 +263,14 @@ export function createNodeNativeBridge(options = {}) {
      */
     search: (payload, opts = {}) =>
       run({ action: 'search', ...payload }, opts),
+
+    /**
+     * List playlist/mix entries via yt-dlp's flat-playlist JSON.
+     * @param {object} payload
+     * @param {object} [opts]
+     */
+    listPlaylist: (payload, opts = {}) =>
+      run({ action: 'list_playlist', ...payload }, opts),
   };
 }
 

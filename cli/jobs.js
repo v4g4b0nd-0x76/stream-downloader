@@ -15,6 +15,11 @@ import {
   pickQuality,
   pickSpotifyBitrate,
 } from '../engine/source.js';
+import { isPlaylistSource, listPlaylist } from '../engine/playlist.js';
+import {
+  buildPlaylistItems,
+  evaluateExpression,
+} from '../lib/playlist-select.js';
 import { downloadHls, inspectPlaylist } from '../engine/hls.js';
 import {
   openProgressive,
@@ -285,15 +290,57 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
         qualityId = quality?.id || 'best';
       }
       const chapter = entry.chapter || null;
+      let playlistItems = entry.playlistItems || '';
+      let downloadPlaylist =
+        !chapter &&
+        (entry.playlist !== undefined
+          ? Boolean(entry.playlist)
+          : source.kind === 'youtube-playlist' ||
+            opts.playlist === true);
+
+      if (!chapter && (opts.tracks || opts.selectTracks)) {
+        if (opts.selectTracks) {
+          throw new Error(
+            '--select-tracks needs the interactive single-download flow; use --tracks "<selector>" for queues',
+          );
+        }
+        if (!playlistItems) {
+          if (!isPlaylistSource(source)) {
+            throw new Error('--tracks only applies to playlist or mix links');
+          }
+          const playlist = await listPlaylist(source.url, {
+            native,
+            signal,
+            proxy: opts.proxy || '',
+            playerClient: opts.playerClient || '',
+            cookiesFromBrowser: opts.cookiesFromBrowser || '',
+            limit: opts.trackLimit || 500,
+          });
+          const resolved = evaluateExpression(opts.tracks, playlist.entries);
+          if (resolved.error) throw new Error(resolved.error);
+          if (!resolved.indices.length) {
+            throw new Error(
+              'No tracks matched --tracks; run --list-tracks to inspect the entries',
+            );
+          }
+          playlistItems = buildPlaylistItems(resolved.indices);
+          onProgress?.({
+            phase: 'select',
+            message: `${resolved.indices.length}/${playlist.entries.length} tracks selected`,
+          });
+        }
+        downloadPlaylist = true;
+      }
+      if (playlistItems) downloadPlaylist = true;
+
       const result = await native.download(
         {
           jobId,
           url: source.url,
           format,
           quality: qualityId,
-          downloadPlaylist:
-            !chapter &&
-            (source.kind === 'youtube-playlist' || opts.playlist === true),
+          downloadPlaylist,
+          playlistItems,
           outputDir: entry.outDir,
           proxy: opts.proxy || '',
           cookiesFromBrowser: opts.cookiesFromBrowser || '',
@@ -336,7 +383,11 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
           cookiesFromBrowser: opts.cookiesFromBrowser || '',
           playerClient: opts.playerClient || '',
           title: entry.title || source.title || '',
-          downloadPlaylist: opts.playlist === true,
+          downloadPlaylist:
+            entry.playlist !== undefined
+              ? Boolean(entry.playlist)
+              : opts.playlist === true,
+          playlistItems: entry.playlistItems || '',
         },
         { onProgress, signal },
       );

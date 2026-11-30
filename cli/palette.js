@@ -19,6 +19,7 @@ export const PALETTE_COMMANDS = [
   { id: 'add', keys: ['add', 'a', 'link', 'url'], label: 'add', desc: 'add a link to the queue' },
   { id: 'schedule', keys: ['schedule', 'sched', 's', 'time', 'at'], label: 'schedule', desc: 'schedule start/end time' },
   { id: 'chapters', keys: ['chapters', 'chapter', 'c', 'timestamps'], label: 'chapters', desc: 'load YouTube chapters' },
+  { id: 'tracks', keys: ['tracks', 'track', 'select', 'playlist', 'mix'], label: 'tracks', desc: 'select playlist/mix tracks' },
   { id: 'telegram', keys: ['telegram', 't', 'bot', 'mega'], label: 'telegram', desc: 'send the link to @MegaSaverBot' },
   { id: 'remove', keys: ['remove', 'x', 'delete'], label: 'remove', desc: 'remove the selected item' },
   { id: 'retry', keys: ['retry', 'r', 'again'], label: 'retry', desc: 'retry a failed item' },

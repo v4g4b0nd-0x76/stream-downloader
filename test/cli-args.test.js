@@ -199,6 +199,81 @@ describe('CLI arguments', () => {
     );
   });
 
+  it('parses playlist track selection flags', () => {
+    const opts = parseArgs([
+      'https://music.youtube.com/watch?v=x&list=RDx',
+      '--tracks',
+      'artist:Justice;1-3',
+      '--track-limit',
+      '100',
+    ]);
+    assert.equal(opts.tracks, 'artist:Justice;1-3');
+    assert.equal(opts.trackLimit, 100);
+    assert.equal(
+      parseArgs(['https://youtu.be/x', '--select-tracks']).selectTracks,
+      true,
+    );
+    assert.equal(
+      parseArgs(['https://youtu.be/x', '--list-tracks']).listTracks,
+      true,
+    );
+
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://youtu.be/x',
+          '--tracks',
+          '1',
+          '--list-tracks',
+        ]),
+      /either --tracks or --list-tracks/,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://youtu.be/x',
+          '--tracks',
+          '1',
+          '--select-tracks',
+        ]),
+      /either --tracks or --select-tracks/,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://youtu.be/x',
+          '--tracks',
+          '1',
+          '--no-playlist',
+        ]),
+      /need playlist mode/,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://youtu.be/x',
+          '--chapters',
+          '--tracks',
+          '1',
+        ]),
+      /Chapter downloads cannot/,
+    );
+    assert.throws(
+      () =>
+        parseArgs([
+          'https://a.test/1',
+          'https://a.test/2',
+          '--select-tracks',
+        ]),
+      /interactive single-download/,
+    );
+    assert.throws(
+      () =>
+        parseArgs(['https://a.test/1', 'https://a.test/2', '--list-tracks']),
+      /single URL/,
+    );
+  });
+
   it('rejects queue combinations that do not apply', () => {
     assert.throws(
       () => parseArgs(['https://a.test/1', 'https://a.test/2', '--telegram']),

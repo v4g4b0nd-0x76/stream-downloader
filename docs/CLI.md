@@ -127,6 +127,7 @@ Key bindings:
 | `s` | Schedule start/end for the item (`HH:MM`, `YYYY-MM-DD HH:MM`, `+15m`) |
 | `o` | Edit the item's output directory |
 | `c` | Load YouTube chapters; `Enter` on a chapter queues it as its own file |
+| `T` | Pick tracks from a playlist/mix (filters, artist, ranges) |
 | `t` | Send the item's YouTube link to @MegaSaverBot |
 | `y` | Copy the item link to the clipboard |
 | `x` | Remove the item (cancels it first when running) |
@@ -300,6 +301,67 @@ If yt-dlp reads a video's metadata but finds **no downloadable formats**, the CL
 stops with a clear message instead of attempting a doomed job — that video is
 blocked for your network (rights holder/region). See Troubleshooting.
 
+## Playlists and mixes: pick tracks
+
+Playlist pages and watch links carrying a `list=` (YouTube Music mixes/radio)
+can download everything or only the tracks you pick. In the classic flow the
+destination prompt is followed by a playlist question:
+
+```text
+Playlist / mix
+  1. Just this video
+  2. Download all tracks
+  3. Select tracks…  artist, title, regex, ranges
+Select [1]: 3
+```
+
+Scripted runs skip the prompt:
+
+```bash
+# See what is in the mix first
+stream-save --list-tracks 'https://music.youtube.com/watch?v=…&list=RDAMVM…'
+
+# Only Justice tracks except remixes, or track 2 and tracks 10-15
+stream-save '<url>' --tracks 'artist:Justice; -title:remix' -y
+stream-save '<url>' --tracks '2,10-15' -y
+
+# Prompt for the selection, then download the chosen tracks
+stream-save '<url>' --select-tracks
+```
+
+Selectors (join clauses with `;`, prefix `-` to remove, `only` to replace):
+
+| Selector | Meaning |
+| --- | --- |
+| `1-5,8` | 1-based track numbers/ranges |
+| `artist Justice` / `artist:Justice` | uploader/channel contains text |
+| `title love` | title contains text |
+| `re /daft\|justice/i` | regex on "title uploader" |
+| `duration <5m`, `duration >=90s` | length comparison (`5m`, `90s`, `1h30m`) |
+| `first 10`, `last 10` | first/last N entries |
+| `all` | every entry |
+
+The interactive prompt accepts the same selectors plus `drop <selector>`,
+`only <selector>`, `list [selector]`, `none`, `invert`, and `done`. It previews
+matches as you go and shows `selected/total`.
+
+In the TUI, select a playlist/mix item and press `T`:
+
+| Key | Action |
+| --- | --- |
+| `Space` | Toggle the highlighted track |
+| `a` / `n` / `i` | Select all / none / invert |
+| `u` | Add every track by the highlighted artist |
+| `f` (or `/`) | Filter: plain text, `artist:`, `title:`, or `/regex/` |
+| `A` / `N` | Add/remove every filtered track |
+| `↑`/`↓`, `j`/`k`, `g`/`G`, `Ctrl+d/u` | Move |
+| `Enter` | Download the selected tracks |
+| `Esc` | Close without changes |
+
+Selections persist on the queue item, so re-opening `T` restores them. Files
+keep their original playlist index (`<title> [07].mp4`), which makes the picked
+subset easy to match against the source list.
+
 ## Queues and scheduling
 
 Pass several URLs, or a queue file, and the CLI downloads them in parallel —
@@ -403,6 +465,10 @@ Options:
 | `--user-auth` | spotDL Spotify login for private playlists |
 | `--proxy <url>` | Proxy for YouTube/Spotify native downloads |
 | `--playlist` / `--no-playlist` | Force a YouTube list or a single video |
+| `--select-tracks` | Pick tracks interactively from a playlist/mix before downloading |
+| `--tracks <selector>` | Scripted track selection (ranges, artist/title/regex/duration) |
+| `--list-tracks` | Print the playlist/mix entries and exit |
+| `--track-limit <n>` | Max entries to list/select (default 500, max 2000) |
 | `--referer <url>` | Referer header for direct HLS/media requests (page URLs set it automatically) |
 | `--background` | Download in a detached worker; the result prints in the same terminal when it finishes |
 | `--no-background` | Always download in the foreground (skips the prompt) |

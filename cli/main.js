@@ -60,6 +60,7 @@ import {
   withFetchHeaders,
   buildBackgroundArgs,
 } from './jobs.js';
+import { resolveTrackSelection } from './tracks.js';
 import {
   createPrompter,
   ProgressBar,
@@ -284,16 +285,63 @@ async function chooseYouTube(source, opts, prompter, canPrompt) {
     throw new Error('This YouTube URL has no playlist parameter');
   }
 
-  const downloadPlaylist =
+  const downloadPlaylistDefault =
     opts.playlist === false
       ? false
       : source.kind === 'youtube-playlist' ||
         (opts.playlist === true && !!source.hasPlaylist);
 
+  let downloadPlaylist = downloadPlaylistDefault;
+  let selectTracks = false;
+
+  const playlistCapable =
+    source.kind === 'youtube-playlist' ||
+    (source.kind === 'youtube' && !!source.hasPlaylist);
+
+  if (
+    canPrompt &&
+    opts.playlist !== false &&
+    !opts.tracks &&
+    !opts.selectTracks &&
+    !opts.listTracks &&
+    playlistCapable
+  ) {
+    const options = [];
+    if (source.kind === 'youtube') {
+      options.push({ id: 'video', label: 'Just this video' });
+    }
+    options.push({ id: 'all', label: 'Download all tracks' });
+    options.push({
+      id: 'select',
+      label: 'Select tracks…',
+      detail: 'artist, title, regex, ranges',
+    });
+    const picked = await prompter.select({
+      title: source.kind === 'youtube' ? 'This link is a mix' : 'Playlist',
+      options,
+      defaultIndex: 0,
+    });
+    if (picked.id === 'select') {
+      downloadPlaylist = true;
+      selectTracks = true;
+    } else if (picked.id === 'video') {
+      downloadPlaylist = false;
+    } else {
+      downloadPlaylist = true;
+    }
+  }
+
+  if (opts.tracks || opts.selectTracks || opts.listTracks) {
+    downloadPlaylist = true;
+    if (opts.selectTracks) selectTracks = true;
+  }
+
   return {
     format,
     qualityId: quality?.id || '',
     downloadPlaylist,
+    selectTracks,
+    playlistItems: '',
     bitrate: '',
   };
 }
@@ -542,6 +590,28 @@ async function runNative(options) {
   }
 
   const canPrompt = opts.interactive && !opts.json && !opts.list;
+  let playlistItems = '';
+  const trackChoice = await resolveTrackSelection({
+    source,
+    opts,
+    choice,
+    prompter,
+    native,
+    signal,
+    canPrompt,
+  });
+  if (trackChoice?.listed) return { listed: true };
+  if (trackChoice?.cancelled) return { cancelled: true };
+  if (trackChoice) {
+    playlistItems = trackChoice.items || '';
+    choice.downloadPlaylist = true;
+    process.stderr.write(
+      `  ${paint(
+        'dim',
+        `tracks  ${trackChoice.indices.length}/${trackChoice.playlist?.entries.length || trackChoice.indices.length} selected`,
+      )}\n`,
+    );
+  }
   let chapters = [];
   let chapterMode = 'whole';
 
@@ -746,6 +816,7 @@ async function runNative(options) {
             ? choice.qualityId || ''
             : '',
         downloadPlaylist: !!choice.downloadPlaylist,
+        playlistItems,
         outputDir: outDir,
         proxy: opts.proxy || '',
         cookiesFromBrowser: opts.cookiesFromBrowser || '',

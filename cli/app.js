@@ -16,6 +16,15 @@ import {
   pickSpotifyBitrate,
 } from '../engine/source.js';
 import { searchSources } from '../engine/search.js';
+import { isPlaylistSource, listPlaylist } from '../engine/playlist.js';
+import {
+  buildPlaylistItems,
+  entryUploader,
+  filterEntryIndexes,
+  formatEntryLine,
+  parseIndexList,
+  selectClause,
+} from '../lib/playlist-select.js';
 import {
   isAudioFormat,
   qualitiesForFormat,
@@ -67,6 +76,7 @@ const KEYBINDINGS = [
   's          schedule start/end time for the item',
   'o          edit the item output directory',
   'c          load YouTube chapters for the item',
+  'T          select playlist/mix tracks (artist, title, regex, ranges)',
   't          send a YouTube link to @MegaSaverBot',
   'y          copy the item link to the clipboard',
   'x          remove the item from the queue',
@@ -219,6 +229,7 @@ export function describeItem(item, width = 100, selected = false) {
     selected ? paint('amber', slug) : slug
   }`;
   if (item.chapter) main += ` · ⧗ ${item.chapter.title}`;
+  if (item.playlistCount) main += ` · ${item.playlistCount} tracks`;
   const choice = choiceLabel(item);
   if (choice) main += ` · ${paint('dim', choice)}`;
 
@@ -327,6 +338,10 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       choice: null,
       chapters: [],
       chapter: extra.chapter || null,
+      playlistEntries: null,
+      playlistSelection: null,
+      playlistCount: 0,
+      playlistTitle: '',
       title: extra.title || '',
       selFormat: 0,
       selQuality: 0,
@@ -367,6 +382,11 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       logLine(`+ ${baseName(item.outDir)} · ${kindLabel(source)} detected`);
       if (source.kind === 'youtube' && opts.format !== 'mp3') {
         logLine(`  ${paint('dim', 'press c to load chapters for this video')}`);
+      }
+      if (isPlaylistSource(source)) {
+        logLine(
+          `  ${paint('dim', 'press T to pick tracks from this playlist/mix')}`,
+        );
       }
     } catch (err) {
       item.status = 'failed';
@@ -493,6 +513,8 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       bitrate: item.choice?.bitrate,
       chapter: item.chapter,
       title: item.title,
+      playlistItems: item.playlistSelection || '',
+      ...(item.playlistSelection ? { playlist: true } : {}),
     };
     runJob(entry, {
       signal: item.controller.signal,
@@ -606,6 +628,247 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     requestRender();
   }
 
+  /**
+   * @param {object} item
+   * @param {object[]} entries
+   * @returns {Set<number>}
+   */
+  function trackSelectionSet(item, entries) {
+    const all = entries.map((_, index) => index + 1);
+    if (!item.playlistSelection) return new Set(all);
+    const parsed =
+      parseIndexList(item.playlistSelection, entries.length) || [];
+    return new Set(parsed.length ? parsed : all);
+  }
+
+  function visibleTrackRows() {
+    if (!overlay || overlay.type !== 'tracks') return [];
+    const entries = overlay.entries || [];
+    return filterEntryIndexes(entries, overlay.filter).map(
+      (index) => entries[index],
+    );
+  }
+
+  async function openTrackSelector(item) {
+    if (!item?.source) {
+      logLine('wait for the link to finish inspecting');
+      return;
+    }
+    if (!isPlaylistSource(item.source)) {
+      logLine('this link is not a playlist or mix');
+      return;
+    }
+    if (running.has(item)) {
+      logLine('cannot change tracks while downloading');
+      return;
+    }
+
+    const cached = item.playlistEntries;
+    overlay = {
+      type: 'tracks',
+      item,
+      entries: cached || [],
+      selected: cached ? trackSelectionSet(item, cached) : new Set(),
+      cursor: 0,
+      filter: '',
+      editingFilter: false,
+      loading: !cached,
+    };
+    requestRender();
+    if (cached) return;
+
+    try {
+      const playlist = await listPlaylist(item.source.url, {
+        native,
+        signal,
+        proxy: opts.proxy || '',
+        playerClient: opts.playerClient || '',
+        cookiesFromBrowser: opts.cookiesFromBrowser || '',
+        limit: opts.trackLimit || 500,
+      });
+      item.playlistEntries = playlist.entries;
+      item.playlistTitle = playlist.title;
+      logLine(
+        `tracks: ${truncate(playlist.title || 'playlist', 50)} · ${playlist.entries.length}${playlist.truncated ? '+' : ''}`,
+      );
+      if (overlay?.type === 'tracks' && overlay.item === item) {
+        overlay.entries = playlist.entries;
+        overlay.selected = trackSelectionSet(item, playlist.entries);
+        overlay.loading = false;
+        requestRender();
+      }
+    } catch (err) {
+      logLine(`✖ tracks: ${err?.message || err}`);
+      if (overlay?.type === 'tracks' && overlay.item === item) overlay = null;
+      requestRender();
+    }
+  }
+
+  /**
+   * Apply the overlay selection to the item. Returns false when empty.
+   * @returns {boolean}
+   */
+  function applyTrackSelection() {
+    const entries = overlay.entries || [];
+    const indices = [...overlay.selected]
+      .filter((index) => index >= 1 && index <= entries.length)
+      .sort((a, b) => a - b);
+    if (!indices.length) {
+      logLine('tracks: select at least one entry');
+      return false;
+    }
+    const item = overlay.item;
+    item.playlistEntries = entries;
+    item.playlistSelection = buildPlaylistItems(indices);
+    item.playlistCount = indices.length;
+    logLine(
+      `tracks: ${indices.length}/${entries.length} selected for ${baseName(item.outDir)} — starting download`,
+    );
+    return true;
+  }
+
+  function trackOverlayKey(str, key) {
+    if (overlay.loading) {
+      if (key?.name === 'escape') {
+        overlay = null;
+        requestRender();
+      }
+      return;
+    }
+
+    if (overlay.editingFilter) {
+      if (
+        key?.name === 'return' ||
+        key?.name === 'enter' ||
+        key?.name === 'escape'
+      ) {
+        overlay.editingFilter = false;
+        requestRender();
+        return;
+      }
+      if (key?.name === 'backspace' || str === '\b' || str === '\x7f') {
+        overlay.filter = overlay.filter.slice(0, -1);
+        overlay.cursor = 0;
+        requestRender();
+        return;
+      }
+      if (str && str.length === 1 && str >= ' ' && !key?.ctrl && !key?.meta) {
+        overlay.filter += str;
+        overlay.cursor = 0;
+        requestRender();
+      }
+      return;
+    }
+
+    const entries = overlay.entries || [];
+    const rows = visibleTrackRows();
+    const cursor = () =>
+      Math.max(0, Math.min(overlay.cursor, Math.max(0, rows.length - 1)));
+    overlay.cursor = cursor();
+    const current = rows[overlay.cursor];
+
+    if (key?.name === 'escape') {
+      overlay = null;
+      requestRender();
+      return;
+    }
+    if (key?.name === 'return' || key?.name === 'enter') {
+      if (applyTrackSelection()) {
+        overlay = null;
+        downloadSelected();
+      }
+      requestRender();
+      return;
+    }
+    if (key?.name === 'up') {
+      overlay.cursor = Math.max(0, overlay.cursor - 1);
+      requestRender();
+      return;
+    }
+    if (key?.name === 'down') {
+      overlay.cursor = Math.min(rows.length - 1, overlay.cursor + 1);
+      requestRender();
+      return;
+    }
+    if (key?.ctrl && key.name === 'd') {
+      overlay.cursor = Math.min(rows.length - 1, overlay.cursor + 10);
+      requestRender();
+      return;
+    }
+    if (key?.ctrl && key.name === 'u') {
+      overlay.cursor = Math.max(0, overlay.cursor - 10);
+      requestRender();
+      return;
+    }
+
+    switch (str) {
+      case 'j':
+        overlay.cursor = Math.min(rows.length - 1, overlay.cursor + 1);
+        break;
+      case 'k':
+        overlay.cursor = Math.max(0, overlay.cursor - 1);
+        break;
+      case 'g':
+        overlay.cursor = 0;
+        break;
+      case 'G':
+        overlay.cursor = Math.max(0, rows.length - 1);
+        break;
+      case ' ':
+        if (current) {
+          if (overlay.selected.has(current.index)) {
+            overlay.selected.delete(current.index);
+          } else {
+            overlay.selected.add(current.index);
+          }
+        }
+        break;
+      case 'a':
+        entries.forEach((entry) => overlay.selected.add(entry.index));
+        logLine(`tracks: all ${entries.length} selected`);
+        break;
+      case 'n':
+        overlay.selected.clear();
+        break;
+      case 'i':
+        entries.forEach((entry) => {
+          if (overlay.selected.has(entry.index)) {
+            overlay.selected.delete(entry.index);
+          } else {
+            overlay.selected.add(entry.index);
+          }
+        });
+        break;
+      case 'A':
+        rows.forEach((entry) => overlay.selected.add(entry.index));
+        logLine(`tracks: selected ${rows.length} matching entries`);
+        break;
+      case 'N':
+        rows.forEach((entry) => overlay.selected.delete(entry.index));
+        break;
+      case 'u': {
+        const uploader = entryUploader(current);
+        if (!uploader) {
+          logLine('tracks: this entry has no artist name');
+          break;
+        }
+        const result = selectClause(entries, `artist ${uploader}`);
+        result.indices.forEach((index) => overlay.selected.add(index));
+        logLine(
+          `tracks: +${result.indices.length} from ${truncate(uploader, 30)}`,
+        );
+        break;
+      }
+      case 'f':
+      case '/':
+        overlay.editingFilter = true;
+        break;
+      default:
+        break;
+    }
+    requestRender();
+  }
+
   function setQualityByNumber(digits) {
     const item = cur();
     if (!item?.source) {
@@ -683,6 +946,9 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
         break;
       case 'chapters':
         loadChapters(cur());
+        break;
+      case 'tracks':
+        openTrackSelector(cur());
         break;
       case 'telegram':
         telegramSelected();
@@ -945,6 +1211,10 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
   }
 
   function overlayKey(str, key) {
+    if (overlay.type === 'tracks') {
+      trackOverlayKey(str, key);
+      return;
+    }
     if (overlay.type === 'help') {
       if (
         ['escape', 'q', 'return', 'enter'].includes(key?.name) ||
@@ -1135,6 +1405,9 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       case 'c':
         loadChapters(cur());
         break;
+      case 'T':
+        openTrackSelector(cur());
+        break;
       case 't':
         telegramSelected();
         break;
@@ -1309,6 +1582,70 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     if (!screen.active) return;
     const W = screen.width;
     const H = screen.height;
+    if (overlay?.type === 'tracks') {
+      const entries = overlay.entries || [];
+      const rows = visibleTrackRows();
+      overlay.cursor = Math.max(
+        0,
+        Math.min(overlay.cursor, Math.max(0, rows.length - 1)),
+      );
+      const lines = [];
+      if (overlay.loading) {
+        lines.push(paint('dim', 'loading playlist tracks…'));
+      } else {
+        lines.push(
+          `${paint('amber', `${overlay.selected.size}/${entries.length} selected`)}${
+            overlay.filter
+              ? ` · filter “${truncate(overlay.filter, 36)}”`
+              : ''
+          }`,
+        );
+        lines.push(
+          overlay.editingFilter
+            ? `filter> ${overlay.filter}█`
+            : paint(
+                'dim',
+                'Space toggle · a all · n none · i invert · u same artist · f filter · A/N filtered · Enter download · Esc close',
+              ),
+        );
+        const maxRows = Math.max(6, Math.min(14, H - 12));
+        const { offset, count } = scrollWindow(
+          rows.length,
+          overlay.cursor,
+          maxRows,
+        );
+        if (!rows.length) {
+          lines.push(paint('dim', 'no entries match the filter'));
+        }
+        for (let i = offset; i < offset + count; i += 1) {
+          const entry = rows[i];
+          const mark = overlay.selected.has(entry.index) ? '[x]' : '[ ]';
+          const pointer = i === overlay.cursor ? '▸' : ' ';
+          const line = `${pointer}${mark} ${formatEntryLine(
+            entry,
+            Math.min(W - 10, 110),
+          )}`;
+          lines.push(i === overlay.cursor ? paint('amber', line) : line);
+        }
+        if (rows.length > count) {
+          lines.push(
+            paint('dim', `… ${rows.length - count} more (j/k to scroll)`),
+          );
+        }
+      }
+      screen.frame(
+        centered(
+          lines,
+          W,
+          H,
+          `tracks · ${truncate(
+            overlay.item?.source?.title || overlay.item?.playlistTitle || 'playlist',
+            40,
+          )}`,
+        ).join('\n'),
+      );
+      return;
+    }
     if (overlay?.type === 'help') {
       screen.frame(centered(KEYBINDINGS, W, H).join('\n'));
       return;

@@ -43,6 +43,7 @@ for requirements.
 - **Download options** — concurrency, retries, format, filename template, live cap, save-as dialog
 - **YouTube video** — downloads video or audio through the optional yt-dlp native host
 - **YouTube playlists** — detects playlist pages (and watch pages carrying a `list` param) and downloads every item as MP4 video or MP3 audio, saved as `<title> [NN].<ext>`
+- **Playlist/mix track picker** — choose all tracks, ranges, an artist, a title/regex, or a duration window; TUI `T` selector and CLI `--tracks`/`--select-tracks`/`--list-tracks`
 - **YouTube chapters** — detects chapters or timestamped descriptions and queues each time range as its own file, with per-chapter and download-all actions
 - **Spotify tracks / albums / playlists / artist pages** — detects Spotify pages and downloads through the optional spotDL bridge, with Spotify cover art and tags, MP3/M4A/Opus/FLAC and per-track progress
 - **Telegram handoff** — copy a page link and open @MegaSaverBot; the bot downloads server-side and sends the file in Telegram, with no local save
@@ -88,6 +89,8 @@ npm run tui -- https://vimeo.com/123456789 -q 1080p -f mp4 --out-dir ~/Downloads
 npm run tui -- --search "lofi mix" -f mp3 --out-dir ~/Downloads -y
 npm run tui -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
 npm run tui -- https://www.youtube.com/watch?v=... --chapters -f mp3 --out-dir ~/Downloads -y
+npm run tui -- 'https://music.youtube.com/watch?v=...&list=RDAMVM...' --tracks 'artist:Justice; -title:remix' -y
+npm run tui -- 'https://music.youtube.com/watch?v=...&list=RDAMVM...' --select-tracks
 npm run tui -- https://a.test/v1 https://b.test/v2 --jobs 2 --out-dir ~/Downloads -y
 npm run tui -- --queue nightly.txt --start-at 22:30 --end-at 06:00 -y
 npm run tui -- https://www.youtube.com/watch?v=... --telegram

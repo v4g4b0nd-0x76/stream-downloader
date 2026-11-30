@@ -32,6 +32,10 @@ export function parseArgs(argv = []) {
     referer: '',
     proxy: '',
     background: null,
+    selectTracks: false,
+    tracks: '',
+    listTracks: false,
+    trackLimit: 500,
     concurrency: 6,
     retries: 3,
     queue: '',
@@ -145,6 +149,22 @@ export function parseArgs(argv = []) {
       case '--no-playlist':
         opts.playlist = false;
         break;
+      case '--select-tracks':
+        opts.selectTracks = true;
+        break;
+      case '--tracks':
+        opts.tracks = next();
+        break;
+      case '--list-tracks':
+        opts.listTracks = true;
+        break;
+      case '--track-limit':
+        opts.trackLimit = Number(next());
+        if (!Number.isFinite(opts.trackLimit) || opts.trackLimit < 1) {
+          throw new Error('--track-limit must be a positive number');
+        }
+        opts.trackLimit = Math.min(2000, Math.round(opts.trackLimit));
+        break;
       case '--referer':
         opts.referer = next();
         break;
@@ -226,6 +246,14 @@ export function parseArgs(argv = []) {
     if (opts.background) {
       throw new Error('--background applies to a single download, not a queue');
     }
+    if (opts.selectTracks) {
+      throw new Error(
+        '--select-tracks needs the interactive single-download flow; use --tracks "<selector>" for queues',
+      );
+    }
+    if (opts.listTracks) {
+      throw new Error('--list-tracks applies to a single URL, not a queue');
+    }
     if (opts.out) {
       throw new Error(
         '--out applies to a single download; queues use per-item directories (--out-dir is the base)',
@@ -240,6 +268,28 @@ export function parseArgs(argv = []) {
   }
   if (opts.chapters && opts.chapter) {
     throw new Error('Choose either --chapters or --chapter, not both');
+  }
+  if (opts.tracks && opts.listTracks) {
+    throw new Error('Choose either --tracks or --list-tracks, not both');
+  }
+  if (opts.tracks && opts.selectTracks) {
+    throw new Error('Choose either --tracks or --select-tracks, not both');
+  }
+  if (opts.listTracks && opts.selectTracks) {
+    throw new Error('Choose either --list-tracks or --select-tracks, not both');
+  }
+  if (
+    (opts.chapters || opts.chapter) &&
+    (opts.tracks || opts.selectTracks || opts.listTracks)
+  ) {
+    throw new Error(
+      'Chapter downloads cannot be combined with playlist track selection',
+    );
+  }
+  if ((opts.tracks || opts.selectTracks || opts.listTracks) && opts.playlist === false) {
+    throw new Error(
+      '--tracks/--select-tracks/--list-tracks need playlist mode; drop --no-playlist',
+    );
   }
   return opts;
 }

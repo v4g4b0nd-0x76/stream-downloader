@@ -709,6 +709,9 @@ def handle_download(payload):
                 log_debug(f"url clean error: {e}")
     else:
         cmd.append('--yes-playlist')
+        playlist_items = (payload.get('playlistItems') or '').strip()
+        if playlist_items:
+            cmd.extend(['--playlist-items', playlist_items])
 
     if proxy:
         cmd.extend(['--proxy', proxy])
@@ -1443,6 +1446,113 @@ def handle_cancel(payload):
                 active_processes.pop(job_id, None)
     send_message({'type': 'cancelled', 'jobId': job_id, 'ok': True})
 
+def handle_list_playlist(payload):
+    """List playlist/mix entries for the track selector."""
+    job_id = payload.get('jobId', '')
+    url = (payload.get('url') or '').strip()
+    try:
+        limit = max(1, min(2000, int(payload.get('limit') or 500)))
+    except (TypeError, ValueError):
+        limit = 500
+
+    ytdlp_bin = resolve_ytdlp()
+    if not ytdlp_bin:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': 'yt-dlp is not available to the native host.',
+        })
+        return
+    if not url:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': 'No playlist URL was provided.',
+        })
+        return
+
+    cmd = [
+        ytdlp_bin,
+        '--dump-single-json',
+        '--flat-playlist',
+        '--yes-playlist',
+        '--no-warnings',
+        '--ignore-errors',
+        '--playlist-end',
+        str(limit),
+    ]
+    cmd.extend(metadata_common(payload))
+    cmd.append(url)
+
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except Exception as exc:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': f'Could not list the playlist: {exc}',
+        })
+        return
+
+    if result.returncode != 0 and not result.stdout.strip():
+        lines = [line.strip() for line in (result.stderr or '').splitlines() if line.strip()]
+        error_text = lines[-1] if lines else 'yt-dlp playlist listing failed'
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': error_text,
+        })
+        return
+
+    try:
+        info = json.loads(result.stdout)
+    except Exception as exc:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': f'Could not parse the playlist listing: {exc}',
+        })
+        return
+
+    raw_entries = info.get('entries') if isinstance(info, dict) else None
+    if raw_entries is None:
+        raw_entries = []
+
+    entries = []
+    for raw in raw_entries:
+        if not isinstance(raw, dict):
+            continue
+        entries.append({
+            'index': len(entries) + 1,
+            'id': str(raw.get('id') or ''),
+            'title': str(raw.get('title') or '') or f'Track {len(entries) + 1}',
+            'uploader': str(
+                raw.get('uploader')
+                or raw.get('channel')
+                or raw.get('artist')
+                or ''
+            ),
+            'duration': float(raw.get('duration') or 0),
+            'url': search_entry_url(raw, 'youtube'),
+        })
+
+    total = info.get('playlist_count') if isinstance(info, dict) else None
+    send_message({
+        'type': 'playlist',
+        'jobId': job_id,
+        'ok': True,
+        'title': str(info.get('title') or '') if isinstance(info, dict) else '',
+        'total': int(total) if total else len(entries),
+        'entries': entries,
+        'truncated': bool(total and total > len(entries)),
+    })
+
+
 def main():
     log_debug("main() loop started")
     while True:
@@ -1467,6 +1577,9 @@ def main():
                 t.start()
             elif action == 'search':
                 t = threading.Thread(target=handle_search, args=(msg,), daemon=True)
+                t.start()
+            elif action == 'list_playlist':
+                t = threading.Thread(target=handle_list_playlist, args=(msg,), daemon=True)
                 t.start()
             elif action == 'cancel':
                 handle_cancel(msg)

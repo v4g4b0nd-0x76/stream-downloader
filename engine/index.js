@@ -83,6 +83,12 @@ export {
 } from '../lib/page-media.js';
 
 export {
+  listPlaylist,
+  normalizePlaylistEntries,
+  isPlaylistSource,
+} from './playlist.js';
+
+export {
   parseSpotifyUrl,
   spotifyLabel,
   createSpotifyFormats,
