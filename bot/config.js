@@ -25,6 +25,8 @@ const HELP = `Usage: stream-save-bot [options]
   --quality <best|720p>    Default quality (or TELEGRAM_QUALITY)
   --format <mp4|mp3|...>   Default format (or TELEGRAM_FORMAT)
   --max-upload-mb <n>      Telegram upload cap (or TELEGRAM_MAX_UPLOAD_MB, default 50)
+  --api-base <url>         Bot API origin (or TELEGRAM_API_BASE, default https://api.telegram.org)
+  --no-compress            Disable compressing files to fit the upload cap
   --data-dir <dir>         Temp download directory (or STREAM_SAVE_DATA)
   --poll-timeout <sec>     Long-poll timeout (or TELEGRAM_POLL_TIMEOUT, default 25)
   -h, --help               Show this help
@@ -77,6 +79,8 @@ export function parseBotConfig(argv = [], env = process.env) {
     quality: String(env.TELEGRAM_QUALITY || 'best').toLowerCase(),
     format: String(env.TELEGRAM_FORMAT || 'mp4').toLowerCase(),
     maxUploadMb: Number(env.TELEGRAM_MAX_UPLOAD_MB || 50),
+    apiBase: String(env.TELEGRAM_API_BASE || 'https://api.telegram.org').trim(),
+    compress: String(env.TELEGRAM_COMPRESS || '1') !== '0',
     dataDir:
       env.STREAM_SAVE_DATA || path.join(os.tmpdir(), 'stream-save-bot'),
     pollTimeout: Number(env.TELEGRAM_POLL_TIMEOUT || 25),
@@ -126,6 +130,16 @@ export function parseBotConfig(argv = [], env = process.env) {
       case '--max-upload-mb':
         config.maxUploadMb = Number(next(i, flag));
         i += 1;
+        break;
+      case '--api-base':
+        config.apiBase = String(next(i, flag)).trim();
+        i += 1;
+        break;
+      case '--compress':
+        config.compress = true;
+        break;
+      case '--no-compress':
+        config.compress = false;
         break;
       case '--data-dir':
         config.dataDir = next(i, flag);
@@ -182,6 +196,13 @@ export function parseBotConfig(argv = [], env = process.env) {
       );
     }
   }
+
+  if (!/^https?:\/\/[^/\s]+/i.test(config.apiBase)) {
+    throw new Error(
+      `Invalid Bot API base "${config.apiBase}" (use https://api.telegram.org or a local Bot API URL)`,
+    );
+  }
+  config.apiBase = config.apiBase.replace(/\/+$/, '');
 
   return config;
 }

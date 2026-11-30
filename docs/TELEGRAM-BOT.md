@@ -60,6 +60,26 @@ parallel. One download at a time keeps small servers comfortable. `/cancel`
 lists every queued/running download as a button; cancelling a running job
 aborts its fetch, and cancelling a queued one removes it before it starts.
 
+## Automatic compression
+
+Telegram's **cloud** Bot API rejects bot uploads over 50 MB. When a finished
+file is larger, the bot re-encodes it with `ffmpeg` instead of failing:
+
+- **Audio** becomes MP3 at the highest bitrate that fits (a one-hour 128 kbps
+  track is ~57 MB; it lands just under 50 MB at ~107 kbps). Longer recordings
+  drop further, with a 32 kbps floor.
+- **Video** becomes H.264/AAC at a bitrate and resolution chosen from the
+  duration (720p for short clips down to 240p for long ones), sized to fit.
+- The upload caption notes that the file was compressed, and the status line
+  ends with `· compressed`.
+
+Compression needs `ffmpeg` (already in `Dockerfile.bot` and the release
+requirements). Disable it with `TELEGRAM_COMPRESS=0` / `--no-compress`; files
+over the cap are then skipped with a message instead.
+
+If even compressed media cannot fit, lower `/quality`, switch to `/format mp3`,
+or raise the cap with a local Bot API server (below).
+
 ## Configuration
 
 | Env var | Flag | Default | Purpose |
@@ -68,7 +88,9 @@ aborts its fetch, and cancelling a queued one removes it before it starts.
 | `TELEGRAM_ALLOWED_USER` | `--user` | — | `@username` or numeric id (required) |
 | `TELEGRAM_QUALITY` | `--quality` | `best` | Default quality |
 | `TELEGRAM_FORMAT` | `--format` | `mp4` | Default format |
-| `TELEGRAM_MAX_UPLOAD_MB` | `--max-upload-mb` | `50` | Telegram's cloud bot upload limit |
+| `TELEGRAM_MAX_UPLOAD_MB` | `--max-upload-mb` | `50` | Upload cap, compressed to fit |
+| `TELEGRAM_COMPRESS` | `--no-compress` | `1` | Set `0` to never compress |
+| `TELEGRAM_API_BASE` | `--api-base` | `https://api.telegram.org` | Bot API origin (local server) |
 | `STREAM_SAVE_DATA` | `--data-dir` | OS temp dir | Download scratch space |
 | `TELEGRAM_POLL_TIMEOUT` | `--poll-timeout` | `25` | Long-poll seconds (1–60) |
 
@@ -92,9 +114,40 @@ docker run -d --name stream-save-bot \
 - `/data` is scratch space for downloads; a named volume or `--tmpfs /data`
   both work, files are deleted after upload.
 - The image runs as the unprivileged `node` user and stops on SIGTERM.
-- Telegram's cloud Bot API caps bot uploads at 50 MB. Lower quality (`/quality
-  480p`) or use `/format mp3` for longer videos. A local Bot API server is the
-  only way around the cap.
+- Files over 50 MB are compressed automatically (see above).
+
+### Removing the 50 MB cap (local Bot API server)
+
+Bots that let you send multi-gigabyte files are running
+[telegram-bot-api](https://github.com/tdlib/telegram-bot-api) next to their bot
+instead of using Telegram's cloud API. That server allows uploads up to 2 GB:
+
+```bash
+docker run -d --name telegram-bot-api --restart unless-stopped \
+  -e TELEGRAM_API_ID=... -e TELEGRAM_API_HASH=... \
+  -v telegram-bot-api-data:/var/lib/telegram-bot-api \
+  -p 127.0.0.1:8081:8081 \
+  aiogram/telegram-bot-api:latest \
+  --api-id=$TELEGRAM_API_ID --api-hash=$TELEGRAM_API_HASH \
+  --local --http-port=8081
+```
+
+Then point the bot at it and raise the cap:
+
+```bash
+docker run -d --name stream-save-bot --restart unless-stopped \
+  --network host \
+  -e TELEGRAM_BOT_TOKEN='123456789:AA…' \
+  -e TELEGRAM_ALLOWED_USER='@you' \
+  -e TELEGRAM_API_BASE='http://127.0.0.1:8081' \
+  -e TELEGRAM_MAX_UPLOAD_MB=2000 \
+  -v stream-save-bot-data:/data \
+  stream-save-bot
+```
+
+`TELEGRAM_API_ID` / `TELEGRAM_API_HASH` come from
+[my.telegram.org](https://my.telegram.org) → API development tools. Keep the
+local server bound to localhost; it has full access to the bot account.
 
 ## Binary (no Docker)
 
@@ -109,7 +162,7 @@ Ship the binary with `yt-dlp` next to it (the release archive includes the
 Linux `yt-dlp` build). The server still needs:
 
 - **Python 3.9+** for the native bridge (`yt-dlp`/`spotDL` downloads)
-- **ffmpeg** on `PATH`
+- **ffmpeg** on `PATH` (also used to compress files under the upload cap)
 - Optional: **spotDL** for Spotify links (`pipx install spotdl`)
 
 Direct HLS/progressive links work without Python, yt-dlp, or spotDL.
@@ -141,8 +194,12 @@ WantedBy=multi-user.target
 - `401 Unauthorized`: the token is wrong or revoked; copy it again from
   BotFather.
 - `409 Conflict`: another bot process or webhook is polling the same token.
-- `400 Bad Request: … file is too big`: over the 50 MB cloud limit; lower
-  `/quality` or switch to audio.
+- `400 Bad Request: … file is too big`: compression did not get it under the
+  cloud cap (or it is off). Install `ffmpeg`, lower `/quality`, switch to
+  `/format mp3`, or use a local Bot API server with a higher
+  `TELEGRAM_MAX_UPLOAD_MB`.
+- `ffmpeg is not available` in a skip message: install ffmpeg on `PATH` or set
+  `FFMPEG_BIN`; it powers compression and YouTube/Spotify muxing.
 - YouTube extraction errors: update yt-dlp and keep a JS runtime (`node`)
   available; the native host passes `--js-runtimes node`.
 - Spotify errors: install spotDL (`pipx install spotdl`); 256 kbps needs a

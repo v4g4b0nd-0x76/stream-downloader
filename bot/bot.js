@@ -50,6 +50,7 @@ function isAbort(err) {
  * @param {(job: object) => Promise<object>} options.downloader
  * @param {(url: string) => Promise<object>} [options.inspector]
  * @param {(job: object) => void} [options.onJob]
+ * @param {(options: object) => Promise<object>} [options.compactor]
  * @param {() => Promise<string>} [options.versionText]
  * @param {Console} [options.logger]
  */
@@ -59,6 +60,7 @@ export function createBot({
   downloader,
   inspector = null,
   onJob = null,
+  compactor = null,
   versionText = async () =>
     `Stream Save bot ${APP_VERSION}\nNode ${process.version}`,
   logger = console,
@@ -248,59 +250,105 @@ export function createBot({
   /**
    * @param {object} job
    * @param {object} result
-   * @returns {Promise<number>} uploaded file count
+   * @returns {Promise<{ sent: number, compressed: number }>}
    */
   async function uploadFiles(job, result) {
     const title = short(job.title || result.source?.title || 'download', 200);
     const limitBytes = config.maxUploadMb * 1024 * 1024;
     const sent = [];
     const skipped = [];
+    let compressed = 0;
 
     for (const file of result.files) {
       if (job.cancelled) break;
+      let upload = file;
+
       if (file.bytes > limitBytes) {
-        skipped.push(file);
+        if (!compactor) {
+          skipped.push({ ...file, reason: 'compression is disabled' });
+          continue;
+        }
+        await safeEdit(
+          job.chatId,
+          job.messageId,
+          `🗜 Compressing ${short(file.filename, 60)} to fit ${config.maxUploadMb} MB…`,
+          true,
+        );
+        try {
+          upload = await compactor({
+            file,
+            maxBytes: limitBytes,
+            signal: job.controller?.signal,
+          });
+          compressed += 1;
+        } catch (err) {
+          if (job.cancelled || isAbort(err)) break;
+          skipped.push({
+            ...file,
+            reason: short(err?.message || err, 120),
+          });
+          continue;
+        }
+      }
+
+      if (upload.bytes > limitBytes) {
+        skipped.push({
+          ...upload,
+          reason: 'still over the limit after compression',
+        });
         continue;
       }
+
       const action =
-        file.kind === 'video'
+        upload.kind === 'video'
           ? 'upload_video'
-          : file.kind === 'audio'
+          : upload.kind === 'audio'
             ? 'upload_audio'
             : 'upload_document';
       await api.sendChatAction(job.chatId, action).catch(() => {});
-      const buffer = await fs.promises.readFile(file.path);
+      const buffer = await fs.promises.readFile(upload.path);
       const payload = {
-        filename: file.filename,
+        filename: upload.filename,
         buffer,
-        mime: file.mime,
+        mime: upload.mime,
       };
+      const caption = captionFor(
+        upload,
+        title,
+        result.quality,
+        result.format,
+      );
       const options = {
-        caption: captionFor(file, title, result.quality, result.format),
+        caption: upload.compacted
+          ? `${caption}\ncompressed to fit Telegram's limit`
+          : caption,
       };
-      if (file.kind === 'video') {
+      if (upload.kind === 'video') {
         await api.sendVideo(job.chatId, payload, options);
-      } else if (file.kind === 'audio') {
+      } else if (upload.kind === 'audio') {
         await api.sendAudio(job.chatId, payload, options);
       } else {
         await api.sendDocument(job.chatId, payload, options);
       }
-      sent.push(file);
+      sent.push(upload);
     }
 
-    if (skipped.length) {
+    if (skipped.length && !job.cancelled) {
       const details = skipped
-        .map((file) => `${file.filename} (${formatBytes(file.bytes)})`)
-        .join(', ');
-      await api
-        .sendMessage(
-          job.chatId,
-          `⚠️ Skipped ${skipped.length} file${skipped.length === 1 ? '' : 's'} over the ${config.maxUploadMb} MB bot limit: ${details}. Try /quality 480p or /format mp3.`,
+        .map(
+          (file) =>
+            `${file.filename} (${formatBytes(file.bytes)}${
+              file.reason ? ` — ${file.reason}` : ''
+            })`,
         )
-        .catch(() => {});
+        .join(', ');
+      await api.sendMessage(
+        job.chatId,
+        `⚠️ Skipped ${skipped.length} file${skipped.length === 1 ? '' : 's'} over the ${config.maxUploadMb} MB bot limit: ${details}. Try /quality 480p or /format mp3.`,
+      );
     }
 
-    return sent.length;
+    return { sent: sent.length, compressed };
   }
 
   /**
@@ -349,7 +397,7 @@ export function createBot({
       });
 
       job.title = job.title || result.source?.title || job.url;
-      const sent = await uploadFiles(job, result);
+      const upload = await uploadFiles(job, result);
       job.result = result;
       if (job.cancelled) {
         job.status = 'cancelled';
@@ -358,8 +406,10 @@ export function createBot({
       }
       job.status = 'done';
       await edit(
-        sent
-          ? `✅ Sent ${sent} file${sent === 1 ? '' : 's'}`
+        upload.sent
+          ? `✅ Sent ${upload.sent} file${upload.sent === 1 ? '' : 's'}${
+              upload.compressed ? ' · compressed' : ''
+            }`
           : '⚠️ Nothing was sent.',
         true,
       );

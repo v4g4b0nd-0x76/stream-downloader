@@ -134,6 +134,7 @@ function makeBot(overrides = {}) {
     downloader,
     inspector: overrides.inspector || (async () => SOURCE),
     onJob: overrides.onJob || ((job) => created.push(job)),
+    compactor: overrides.compactor || null,
     versionText: overrides.versionText || (async () => 'Stream Save bot test'),
     logger: { info() {}, error() {} },
   });
@@ -283,7 +284,7 @@ describe('telegram bot handler', () => {
     assert.equal(api.answers[0].show_alert, true);
   });
 
-  it('skips files above the upload limit instead of failing', async () => {
+  it('skips files above the upload limit when compression is unavailable', async () => {
     const { bot, api, created } = makeBot({
       config: { maxUploadMb: 0.000001 },
     });
@@ -293,6 +294,68 @@ describe('telegram bot handler', () => {
     assert.equal(api.uploads.length, 0);
     assert.ok(api.edits.some((edit) => /Nothing was sent/.test(edit.text)));
     assert.ok(api.messages.some((m) => /Skipped 1 file/.test(m.text)));
+    assert.ok(
+      api.messages.some((m) => /compression is disabled/.test(m.text)),
+    );
+  });
+
+  it('compresses an over-limit file and uploads the compacted copy', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-compact-'));
+    const compactedPath = path.join(dir, 'clip.compact.mp4');
+    fs.writeFileSync(compactedPath, Buffer.alloc(1, 1));
+
+    const compactor = async ({ maxBytes }) => {
+      assert.ok(maxBytes > 0);
+      return {
+        kind: 'video',
+        mime: 'video/mp4',
+        ext: 'mp4',
+        path: compactedPath,
+        filename: 'clip.compact.mp4',
+        bytes: 1,
+        compacted: true,
+      };
+    };
+
+    const { bot, api, created } = makeBot({
+      compactor,
+      config: { maxUploadMb: 0.000001 },
+    });
+    const pendingId = await openLink(bot);
+    await choose(bot, created, `dl:${pendingId}:best`);
+
+    assert.equal(api.uploads.length, 1);
+    assert.equal(api.uploads[0].file.filename, 'clip.compact.mp4');
+    assert.match(api.uploads[0].options.caption, /compressed to fit/);
+    assert.ok(
+      api.edits.some((edit) => /🗜 Compressing/.test(edit.text)),
+    );
+    assert.ok(
+      api.edits.some((edit) => /✅ Sent 1 file · compressed/.test(edit.text)),
+    );
+
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('reports a compression failure instead of uploading', async () => {
+    const compactor = async () => {
+      throw new Error('ffmpeg is not available');
+    };
+    const { bot, api, created } = makeBot({
+      compactor,
+      config: { maxUploadMb: 0.000001 },
+    });
+    const pendingId = await openLink(bot);
+    await choose(bot, created, `dl:${pendingId}:best`);
+
+    assert.equal(api.uploads.length, 0);
+    assert.ok(
+      api.messages.some(
+        (message) =>
+          /Skipped 1 file/.test(message.text) &&
+          /ffmpeg is not available/.test(message.text),
+      ),
+    );
   });
 
   it('reports download errors in the status message', async () => {

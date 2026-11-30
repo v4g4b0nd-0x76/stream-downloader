@@ -12,6 +12,7 @@ import { safeNativeCheck } from '../cli/jobs.js';
 import { parseBotConfig, BOT_HELP } from './config.js';
 import { createTelegramApi } from './telegram-api.js';
 import { createDownloader, createInspector } from './download.js';
+import { compactToFit } from './compress.js';
 import { createBot } from './bot.js';
 import { BOT_COMMAND_MENU } from './commands.js';
 import { runBot } from './run.js';
@@ -74,9 +75,21 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   }
 
   const fetchImpl = deps.fetchImpl || makeBrowserFetch();
+  if (
+    config.apiBase.includes('api.telegram.org') &&
+    config.maxUploadMb > 50
+  ) {
+    logger.warn?.(
+      `Cloud Bot API caps bot uploads at 50 MB; ${config.maxUploadMb} MB only works with a local Bot API server (TELEGRAM_API_BASE).`,
+    );
+  }
   const api =
     deps.api ||
-    createTelegramApi({ token: config.token, fetchImpl });
+    createTelegramApi({
+      token: config.token,
+      fetchImpl,
+      baseUrl: config.apiBase,
+    });
   const native = deps.native || createNodeNativeBridge();
 
   let me;
@@ -102,9 +115,19 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const inspector =
     deps.inspector || createInspector({ fetchImpl });
   const versionText = deps.versionText || (() => buildVersionText(native));
+  const compactor =
+    deps.compactor || (config.compress ? compactToFit : null);
   const bot =
     deps.bot ||
-    createBot({ config, api, downloader, inspector, versionText, logger });
+    createBot({
+      config,
+      api,
+      downloader,
+      inspector,
+      compactor,
+      versionText,
+      logger,
+    });
 
   const controller = new AbortController();
   const stop = () => controller.abort();

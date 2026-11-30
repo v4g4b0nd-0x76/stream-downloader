@@ -19,6 +19,8 @@ describe('telegram bot config', () => {
     assert.equal(config.format, 'mp4');
     assert.equal(config.maxUploadMb, 50);
     assert.equal(config.pollTimeout, 25);
+    assert.equal(config.apiBase, 'https://api.telegram.org');
+    assert.equal(config.compress, true);
   });
 
   it('accepts numeric ids and case-insensitive usernames', () => {
@@ -48,6 +50,9 @@ describe('telegram bot config', () => {
         '45',
         '--poll-timeout',
         '30',
+        '--api-base',
+        'http://127.0.0.1:8081/',
+        '--no-compress',
       ],
       {},
     );
@@ -58,6 +63,8 @@ describe('telegram bot config', () => {
     assert.equal(config.format, 'mp3');
     assert.equal(config.maxUploadMb, 45);
     assert.equal(config.pollTimeout, 30);
+    assert.equal(config.apiBase, 'http://127.0.0.1:8081');
+    assert.equal(config.compress, false);
   });
 
   it('requires a token and an allowed user unless --help is used', () => {
@@ -101,5 +108,22 @@ describe('telegram bot config', () => {
       () => parseBotConfig(['--user'], base),
       /requires a value/,
     );
+    assert.throws(
+      () => parseBotConfig(['--api-base', 'not-a-url'], base),
+      /Invalid Bot API base/,
+    );
+  });
+
+  it('reads compression and API base from the environment', () => {
+    const base = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER: '@owner' };
+    const off = parseBotConfig([], {
+      ...base,
+      TELEGRAM_COMPRESS: '0',
+      TELEGRAM_API_BASE: 'http://localhost:8081',
+      TELEGRAM_MAX_UPLOAD_MB: '2000',
+    });
+    assert.equal(off.compress, false);
+    assert.equal(off.apiBase, 'http://localhost:8081');
+    assert.equal(off.maxUploadMb, 2000);
   });
 });

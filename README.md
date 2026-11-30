@@ -220,7 +220,9 @@ id); every other message is ignored. Send a link and it shows a suggestion card
 with the available qualities and formats plus your saved defaults; pick one and
 it downloads with the same engine/native bridge, replies with a live progress
 message, uploads the file as video/audio/document, and deletes its temp copy.
-`/cancel` lists queued and running downloads so you can stop a specific one.
+Files over Telegram's 50 MB cloud cap are compressed with ffmpeg to fit (audio
+to MP3, video to a smaller H.264/AAC rendition); `/cancel` lists queued and
+running downloads so you can stop a specific one.
 
 ```bash
 TELEGRAM_BOT_TOKEN='123456789:AA…' TELEGRAM_ALLOWED_USER='@you' npm run bot
@@ -233,11 +235,11 @@ docker run -d --name stream-save-bot --restart unless-stopped \
 ```
 
 Commands: `/start`, `/help`, `/quality [720p]`, `/format [mp3]`, `/cancel`,
-`/version`, `/id`. Long polling needs no inbound ports. Telegram's cloud Bot API
-caps bot uploads at 50 MB; lower the quality or use audio for longer videos. For
-servers without Docker, `npm run build:bot` produces a `stream-save-bot` binary
-(also attached to releases) that only needs Python 3 and ffmpeg. See the
-[Telegram bot guide](docs/TELEGRAM-BOT.md).
+`/version`, `/id`. Long polling needs no inbound ports. Files over 50 MB are
+compressed to fit; a local Bot API server (`TELEGRAM_API_BASE`) lifts the cap
+entirely. For servers without Docker, `npm run build:bot` produces a
+`stream-save-bot` binary (also attached to releases) that only needs Python 3
+and ffmpeg. See the [Telegram bot guide](docs/TELEGRAM-BOT.md).
 
 ## Install — Chrome / Edge / Brave / Chromium
 
