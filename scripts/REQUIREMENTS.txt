@@ -4,7 +4,8 @@ Stream Save - binary package
 Bundled in this archive
 -----------------------
   stream-save   CLI / TUI binary (the Node runtime is embedded)
-  yt-dlp        YouTube and Spotify resolver, used by the native bridge
+  yt-dlp        YouTube, Spotify, and universal site resolver used by the
+                native bridge (Vimeo, TikTok, Twitch, SoundCloud, etc.)
 
 Required on this machine
 ------------------------
@@ -27,6 +28,8 @@ Check what is ready at any time:
 
   stream-save --tui        # status bar shows yt-dlp / spotDL / ffmpeg
   stream-save --cli <url>  # native line printed before downloading
+  stream-save --search "query"   # search platform targets, then download
+  stream-save <any-url>    # platform links use real yt-dlp format metadata
 
 If ffmpeg or spotdl is placed next to the binary (or in the same directory),
 it is picked up automatically.

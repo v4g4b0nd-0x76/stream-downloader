@@ -1,9 +1,11 @@
 # Telegram bot
 
 A self-hosted, single-user Telegram bot that downloads a link and sends the
-file back in chat — like @MegaSaverBot, but running on your own machine. It
-uses the same engine and native bridge as the CLI: HLS, direct MP4/WebM,
-YouTube, and Spotify all work when the native tools are installed.
+file back in chat — like @MegaSaverBot, but running on your own machine. Send a
+URL or just a song/video title (it searches YouTube, SoundCloud, and site search
+pages). It uses the same engine and native bridge as the CLI: HLS, direct
+MP4/WebM, YouTube, most video sites, and Spotify all work when the native tools
+are installed.
 
 Only the configured `@username` (or numeric user id) gets a response. Messages
 from anyone else are ignored and logged.
@@ -38,6 +40,7 @@ npm run bot -- --token '123:AA…' --user @you --quality 720p --format mp4
 | --- | --- |
 | `/start` | Welcome text and current defaults |
 | `/help` | Command list and current quality/format |
+| `/search <query>` | Search YouTube, SoundCloud, and site search pages |
 | `/quality` | Show the current quality |
 | `/quality 720p` | Set quality (`best`, `auto`, or a height such as `480p`, `720p`, `1080p`) |
 | `/format` | Show the current format |
@@ -46,11 +49,13 @@ npm run bot -- --token '123:AA…' --user @you --quality 720p --format mp4
 | `/version` | Bot, Node, yt-dlp, ffmpeg, and spotDL versions |
 | `/id` | Show your Telegram user id |
 
-Then send a link. The bot inspects it first and replies with a **suggestion
-card**: the recommended quality/format, inline buttons for every available
-quality and format, and `⭐ Download best` for your saved defaults. Your current
-defaults are marked with `•`. Tapping a quality or format starts the download;
-the card shows what was chosen and a progress message follows.
+Then send a link, or just a title to search for it. For a link the bot inspects
+it first and replies with a **suggestion card**: the recommended quality/format,
+inline buttons for every available quality and format, and `⭐ Download best`
+for your saved defaults. Your current defaults are marked with `•`. Tapping a
+quality or format starts the download; the card shows what was chosen and a
+progress message follows. A title returns numbered search results with the same
+kind of buttons.
 
 On startup it also registers these commands as Telegram's `/` menu.
 

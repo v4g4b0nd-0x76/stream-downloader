@@ -2,6 +2,52 @@
 
 For screenshots and step-by-step workflows, see the [usage guide](docs/USAGE.md).
 
+## Quick install (one-liner)
+
+The CLI/TUI ships as a standalone Linux x64 binary with `yt-dlp` bundled. Install
+the latest release to `~/.local/bin` with a single command:
+
+```bash
+# curl
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | sh
+
+# wget
+wget -qO- https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | sh
+```
+
+The installer detects your CPU, downloads the matching archive, and runs the
+bundled `install-binary.sh`. It installs `stream-save` and `yt-dlp` (no sudo
+needed). Then run `stream-save --tui`.
+
+Options are passed as environment variables before `sh`:
+
+```bash
+# install somewhere else
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" sh
+
+# pin a release instead of latest
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | STREAM_SAVE_VERSION=0.5.0 sh
+```
+
+Windows: download `stream-save-windows-x64.zip` from
+[releases](https://github.com/v4g4b0nd-0x76/stream-downloader/releases) and
+run `install-binary.ps1` (installs to `%USERPROFILE%\bin`). macOS and other
+architectures build from source with `npm run build:binary` (Node 20+).
+
+Requirements: Python 3.9+ for the native bridge, `ffmpeg`, and `deno`/`bun`/`node`
+for YouTube and other yt-dlp platforms. Direct HLS links need none of these.
+
+Platform links use the same native bridge: paste or pass a Vimeo, TikTok, Twitch,
+SoundCloud, Bandcamp, and most other yt-dlp URLs and the resolver shows the real
+formats. Use `--search "query"` (or type a title in the popup/bot) to search
+YouTube, SoundCloud, and site search pages. Adult platforms are opt-in
+(`--adult`, or Settings → Detection); DRM services (Deezer, Tidal, Apple/Amazon
+Music) are detected but not downloadable.
+
+> If the repository is private, these URLs require authentication. Run
+> `gh auth login` first (or download the archive from the **Releases** page in a
+> signed-in browser).
+
 ## Chrome, Edge, Brave, Opera (Chromium)
 
 1. Open the extensions page:
@@ -126,8 +172,10 @@ not need the extension's native-messaging manifest. See the
 ## Standalone binary (GitHub releases)
 
 Every `v*` tag builds a standalone `stream-save` binary for Linux x64 and
-Windows x64, with `yt-dlp` bundled. Download the archive for your platform from
-the repository's **Releases** page (macOS and other architectures can build from
+Windows x64, with `yt-dlp` bundled. The fastest way on Linux x64 is the
+[one-liner](#quick-install-one-liner), which downloads and installs the latest
+release. To install manually, download the archive for your platform from the
+repository's **Releases** page (macOS and other architectures can build from
 source with `npm run build:binary`):
 
 ```bash

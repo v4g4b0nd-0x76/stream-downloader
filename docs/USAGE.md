@@ -1,9 +1,10 @@
 # Usage guide
 
 Stream Save detects media sources in the current tab and downloads them from the
-popup. HLS and progressive video download in the browser. YouTube and Spotify use the
-optional native bridge (`yt-dlp` and `spotDL`). For the terminal client, see the
-[CLI guide](CLI.md); for the shared engine API, see [ENGINE.md](ENGINE.md).
+popup. HLS and progressive video download in the browser. YouTube, Spotify, and any
+other yt-dlp-supported site use the optional native bridge (`yt-dlp` and `spotDL`).
+For the terminal client, see the [CLI guide](CLI.md); for the shared engine API, see
+[ENGINE.md](ENGINE.md).
 
 - [Quick start](#quick-start)
 - [Streams](#streams)
@@ -18,11 +19,17 @@ optional native bridge (`yt-dlp` and `spotDL`). For the terminal client, see the
 
 1. Install the extension: see [INSTALL.md](../INSTALL.md).
 2. Pin **Stream Save** from the browser toolbar.
-3. Open a page with media, or an open.spotify.com page.
+3. Open a page with media, or use the **Add** bar at the top of the popup:
+   - paste a video/music link (Vimeo, TikTok, SoundCloud, Bandcamp, Twitch, …)
+   - or type a title to search across platforms, then press **Add** on a result
 4. Click the extension icon.
 5. Press **Scan page**. If nothing appears, play the media and press **Reload** once.
 6. Pick a source, choose **Quality / Bitrate** and **Format**, then press **Download**.
 7. The popup switches to **Queue**. Finished jobs appear in **History**.
+
+Pasted links are resolved through the native bridge, so platform cards show the
+real title, thumbnail, containers, and height/bitrate list. Adult platforms are
+included in search only when enabled in Settings → Detection.
 
 **Listening** is on by default. While it is on, the extension watches network requests
 and adds new sources as they appear. You can pause it with the Listening toggle.

@@ -17,9 +17,12 @@ import { pipeline } from 'node:stream/promises';
 import {
   inspectSource,
   pickQuality,
+  pickQualityFrom,
   pickFormat,
   pickSpotifyBitrate,
 } from '../engine/source.js';
+import { searchSources } from '../engine/search.js';
+import { isAudioFormat, qualitiesForFormat } from '../lib/platforms.js';
 import { downloadHls } from '../engine/hls.js';
 import {
   suggestProgressiveFilename,
@@ -212,26 +215,48 @@ async function chooseFormat(source, opts, prompter, canPrompt) {
  * @param {object} prompter
  * @param {boolean} canPrompt
  */
-async function chooseQuality(source, opts, prompter, canPrompt) {
+async function chooseQuality(source, opts, prompter, canPrompt, format = '') {
+  const qualities = qualitiesForFormat(source, format);
   if (opts.quality) {
-    const quality = pickQuality(source, opts.quality);
+    const quality = pickQualityFrom(qualities, opts.quality);
     if (!quality) {
       throw new Error(
-        `Unknown quality "${opts.quality}". Available: ${source.qualities
+        `Unknown quality "${opts.quality}". Available: ${qualities
           .map((q, i) => `${i + 1}) ${q.label}`)
           .join(', ')}`,
       );
     }
     return quality;
   }
-  if (canPrompt && source.qualities.length > 1) {
+  if (canPrompt && qualities.length > 1) {
     return prompter.select({
       title: 'Quality',
-      options: source.qualities,
+      options: qualities,
       defaultIndex: 0,
     });
   }
-  return source.qualities[0];
+  return qualities[0];
+}
+
+/**
+ * Platform/generic links resolved by yt-dlp. Audio formats skip the video
+ * quality menu; video formats expose the real heights read from metadata.
+ *
+ * @param {object} source
+ * @param {object} opts
+ * @param {object} prompter
+ * @param {boolean} canPrompt
+ */
+async function choosePlatform(source, opts, prompter, canPrompt) {
+  const format = await chooseFormat(source, opts, prompter, canPrompt);
+  const quality = isAudioFormat(format)
+    ? null
+    : await chooseQuality(source, opts, prompter, canPrompt, format);
+  return {
+    format,
+    qualityId: quality?.id || '',
+    bitrate: '',
+  };
 }
 
 /**
@@ -628,6 +653,10 @@ async function runNative(options) {
             url: source.url,
             format: choice.format,
             quality: choice.qualityId || '',
+            formatId:
+              source.kind === 'platform' || source.kind === 'generic'
+                ? choice.qualityId || ''
+                : '',
             downloadPlaylist: false,
             outputDir: outDir,
             proxy: opts.proxy || '',
@@ -712,6 +741,10 @@ async function runNative(options) {
         url: source.url,
         format: choice.format,
         quality: choice.qualityId || '',
+        formatId:
+          source.kind === 'platform' || source.kind === 'generic'
+            ? choice.qualityId || ''
+            : '',
         downloadPlaylist: !!choice.downloadPlaylist,
         outputDir: outDir,
         proxy: opts.proxy || '',
@@ -907,7 +940,8 @@ export async function main(argv = process.argv.slice(2)) {
       !opts.telegram &&
       !opts.chapters &&
       !opts.chapter &&
-      !opts.background;
+      !opts.background &&
+      !opts.search;
     if (wantsTui) {
       try {
         return await runTuiApp(opts, {
@@ -941,6 +975,50 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     prompter = getPrompter();
+
+    if (opts.search) {
+      process.stderr.write(
+        `  ${paint('dim', `searching across platforms for “${opts.search}”…`)}\n`,
+      );
+      const results = await searchSources(opts.search, {
+        native,
+        limit: 10,
+        includeAdult: opts.adult,
+        signal: controller.signal,
+      });
+      if (opts.json) {
+        process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+        return results.length ? 0 : 1;
+      }
+      if (!results.length) {
+        throw new Error(`No results for "${opts.search}"`);
+      }
+      results.forEach((result, index) => {
+        const meta = [result.platformLabel, formatDuration(result.duration)]
+          .filter(Boolean)
+          .join(' · ');
+        process.stderr.write(
+          `  ${paint('bold', `${index + 1})`)} ${result.title}${
+            meta ? `  ${paint('dim', meta)}` : ''
+          }\n     ${paint('gray', result.url)}\n`,
+        );
+      });
+      let picked = results[0];
+      if (opts.interactive && !opts.yes) {
+        picked = await prompter.select({
+          title: `Results for "${opts.search}"`,
+          options: results.map((result, index) => ({
+            id: result.url,
+            label: `${index + 1}) ${result.title}`,
+            detail: result.platformLabel,
+          })),
+          defaultIndex: 0,
+        });
+      }
+      opts.url = picked.url || picked.id;
+      process.stderr.write(`  ${paint('dim', `selected ${opts.url}`)}\n`);
+    }
+
     if (!opts.url) {
       if (!opts.interactive) {
         throw new Error('A media URL is required in non-interactive mode');
@@ -948,7 +1026,14 @@ export async function main(argv = process.argv.slice(2)) {
       opts.url = await prompter.ask('Media URL');
     }
 
-    const source = await inspectSource(opts.url, { fetchImpl, headers });
+    const source = await inspectSource(opts.url, {
+      fetchImpl,
+      headers,
+      native,
+      proxy: opts.proxy || '',
+      cookiesFromBrowser: opts.cookiesFromBrowser || '',
+      playerClient: opts.playerClient || '',
+    });
 
     if (opts.background && source.requiresNative) {
       throw new Error(
@@ -1019,6 +1104,8 @@ export async function main(argv = process.argv.slice(2)) {
       choice = await chooseSpotify(source, opts, prompter, canPrompt);
     } else if (source.kind === 'youtube' || source.kind === 'youtube-playlist') {
       choice = await chooseYouTube(source, opts, prompter, canPrompt);
+    } else if (source.kind === 'platform' || source.kind === 'generic') {
+      choice = await choosePlatform(source, opts, prompter, canPrompt);
     } else {
       choice = {
         quality: await chooseQuality(source, opts, prompter, canPrompt),

@@ -18,6 +18,7 @@ import {
   estimateSpotifyBytes,
 } from '../lib/size.js';
 import { canShareToTelegram, telegramDeepLink } from '../lib/telegram.js';
+import { isAudioFormat, qualitiesForFormat } from '../lib/platforms.js';
 import {
   createDefaultChoices,
   resolveInitialFormat,
@@ -64,6 +65,11 @@ const els = {
   empty: el('empty-state'),
   list: el('stream-list'),
   template: el('stream-template'),
+  addForm: el('add-form'),
+  addInput: el('add-input'),
+  addSubmit: el('add-submit'),
+  addHint: el('add-hint'),
+  searchResults: el('search-result-list'),
   toast: el('toast'),
   footerNote: el('footer-note'),
   concurrency: el('opt-concurrency'),
@@ -80,6 +86,7 @@ const els = {
   smart: el('opt-smart'),
   dom: el('opt-dom'),
   ytdlp: el('opt-ytdlp'),
+  adult: el('opt-adult'),
   spotifyCookies: el('opt-spotify-cookies'),
   spotifyUserAuth: el('opt-spotify-user-auth'),
   ytdlpStatus: el('ytdlp-status'),
@@ -441,6 +448,9 @@ function getAvailableFormats(stream) {
   if (Array.isArray(stream.availableFormats) && stream.availableFormats.length) {
     return stream.availableFormats;
   }
+  if (stream.kind === 'platform' || stream.kind === 'generic') {
+    return stream.formats?.length ? stream.formats : ['mp4', 'mp3'];
+  }
   if (stream.kind === 'spotify') return ['mp3', 'm4a', 'opus', 'flac'];
   if (stream.kind === 'audio') return ['m4a', 'mp3'];
   if (stream.kind === 'youtube' || stream.kind === 'youtube-playlist') return ['mp4', 'mp3'];
@@ -477,6 +487,16 @@ function buildBadges(stream) {
     if (stream.label && !stream.label.toLowerCase().includes('youtube')) {
       badges.push({ text: stream.label, cls: 'badge-media' });
     }
+  } else if (kind === 'platform') {
+    badges.push({
+      text: stream.platformLabel || 'Web',
+      cls: 'badge-master',
+    });
+    if (stream.category && stream.category !== 'video') {
+      badges.push({ text: stream.category, cls: 'badge-format' });
+    }
+  } else if (kind === 'generic') {
+    badges.push({ text: 'Web video', cls: 'badge-media' });
   } else if (kind === 'audio') {
     badges.push({ text: stream.label || 'Audio', cls: 'badge-format' });
   } else if (kind === 'hls') {
@@ -541,6 +561,18 @@ function metaLine(stream) {
       .filter(Boolean)
       .join(' · ');
   }
+  if (stream.kind === 'platform' || stream.kind === 'generic') {
+    return (
+      [
+        stream.extractor || 'yt-dlp',
+        stream.uploader,
+        formatDuration(stream.duration),
+        'native yt-dlp',
+      ]
+        .filter(Boolean)
+        .join(' · ') || 'Native yt-dlp'
+    );
+  }
   if (stream.kind === 'progressive') {
     return (
       [stream.contentType, stream.reason].filter(Boolean).join(' · ') ||
@@ -577,6 +609,11 @@ function streamsFingerprint(streams) {
         s.itemCount || 0,
         s.spotifyType || '',
         s.spotifyId || '',
+        s.platformLabel || '',
+        s.category || '',
+        s.defaultFormat || '',
+        s.formatCount || 0,
+        s.duration || 0,
         s.coverUrl || '',
         s.description || '',
         s.nowPlaying ? 1 : 0,
@@ -586,6 +623,127 @@ function streamsFingerprint(streams) {
       ].join(':'),
     )
     .join('|');
+}
+
+function looksLikeUrl(value) {
+  return /^(https?:\/\/|spotify:)/i.test(String(value || '').trim());
+}
+
+function setAddHint(text, isError = false) {
+  if (!els.addHint) return;
+  els.addHint.textContent = text || '';
+  els.addHint.hidden = !text;
+  els.addHint.classList.toggle('is-error', !!isError);
+}
+
+function renderSearchResults(results) {
+  if (!els.searchResults) return;
+  els.searchResults.innerHTML = '';
+  if (!results.length) {
+    els.searchResults.hidden = true;
+    return;
+  }
+  for (const result of results) {
+    const li = document.createElement('li');
+    li.className = 'search-result';
+    const main = document.createElement('div');
+    main.className = 'search-result-main';
+    const title = document.createElement('strong');
+    title.textContent = result.title;
+    const meta = document.createElement('span');
+    meta.className = 'search-result-meta';
+    meta.textContent = [result.platformLabel, formatDuration(result.duration)]
+      .filter(Boolean)
+      .join(' · ');
+    main.append(title, meta);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-secondary btn-small';
+    btn.textContent = 'Add';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Adding…';
+      const ok = await inspectManualUrl(result.url);
+      if (!ok) {
+        btn.disabled = false;
+        btn.textContent = 'Add';
+      }
+    });
+    li.append(main, btn);
+    els.searchResults.appendChild(li);
+  }
+  els.searchResults.hidden = false;
+}
+
+async function inspectManualUrl(url) {
+  setStatus('Inspecting link…', 'is-scanning');
+  setAddHint('Reading link metadata…');
+  try {
+    const res = await send(MSG.INSPECT_SOURCE, { url });
+    if (!res?.ok) {
+      setAddHint(res?.error || 'Could not inspect that link', true);
+      setStatus(res?.error || 'Could not inspect that link', 'is-error');
+      return false;
+    }
+    renderSearchResults([]);
+    if (els.addInput) els.addInput.value = '';
+    setAddHint('');
+    await refreshStreams();
+    switchTab('streams');
+    showToast('Link added to Streams');
+    setStatus(`Added ${res.source?.title || url}`, 'is-scanning');
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    setAddHint(message, true);
+    setStatus(message, 'is-error');
+    return false;
+  }
+}
+
+async function handleAddSubmit(event) {
+  event?.preventDefault?.();
+  const value = String(els.addInput?.value || '').trim();
+  if (!value) return;
+
+  if (looksLikeUrl(value)) {
+    await inspectManualUrl(value);
+    return;
+  }
+
+  setAddHint(`Searching “${value}”…`);
+  setStatus(`Searching “${value}”…`, 'is-scanning');
+  renderSearchResults([]);
+  try {
+    const res = await send(MSG.SEARCH_SOURCES, {
+      query: value,
+      limit: 10,
+      includeAdult: !!settings?.showAdultSites,
+    });
+    if (!res?.ok) {
+      setAddHint(res?.error || 'Search failed', true);
+      setStatus(res?.error || 'Search failed', 'is-error');
+      return;
+    }
+    const results = res.results || [];
+    if (!results.length) {
+      setAddHint(`No results for “${value}”`, true);
+      setStatus(`No results for “${value}”`);
+      return;
+    }
+    renderSearchResults(results);
+    setAddHint(
+      `${results.length} result${results.length === 1 ? '' : 's'} — pick one to add`,
+    );
+    setStatus(
+      `Found ${results.length} result${results.length === 1 ? '' : 's'}`,
+      'is-scanning',
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    setAddHint(message, true);
+    setStatus(message, 'is-error');
+  }
 }
 
 function renderStreams(force = false) {
@@ -659,6 +817,11 @@ function renderStreams(force = false) {
     const isPlaylist = stream.kind === 'youtube-playlist';
     const isSpotify = stream.kind === 'spotify';
     const isYt = stream.kind === 'youtube' || isPlaylist;
+    const isPlatform =
+      stream.kind === 'platform' || stream.kind === 'generic';
+    const platformQualities = isPlatform
+      ? qualitiesForFormat(stream, stream.defaultFormat)
+      : [];
     const isHls = stream.kind === 'hls' || !!stream.parsed || (stream.url && stream.url.includes('.m3u8'));
     const isDash = stream.kind === 'dash';
     const aesOk =
@@ -671,6 +834,9 @@ function renderStreams(force = false) {
     const hasQualityChoice =
       isSpotify ||
       isYt ||
+      (isPlatform &&
+        !isAudioFormat(stream.defaultFormat) &&
+        platformQualities.length > 1) ||
       (isHls && (stream.variants?.length || 0) >= 1) ||
       (isHls && stream.parsed?.type === 'master' && (stream.parsed.variants?.length || 0) >= 1);
     const hasFormatChoice = formats.length > 1;
@@ -690,10 +856,10 @@ function renderStreams(force = false) {
     const coverEl = $('.stream-cover', node);
     const coverImg = $('.stream-cover img', node);
     if (coverEl && coverImg) {
-      if (isSpotify && stream.coverUrl) {
+      if ((isSpotify || isPlatform) && stream.coverUrl) {
         coverEl.hidden = false;
         coverImg.src = stream.coverUrl;
-        coverImg.alt = stream.title ? `${stream.title} cover` : 'Spotify cover';
+        coverImg.alt = stream.title ? `${stream.title} cover` : 'Cover art';
       } else {
         coverEl.hidden = true;
         coverImg.removeAttribute('src');
@@ -741,7 +907,12 @@ function renderStreams(force = false) {
         ? createSpotifyBitrates(selectedFmt, !!settings?.spotifyCookieFile)
         : isYt
           ? createYoutubeVariants(selectedFmt === 'mp3')
-          : variantOptions(stream);
+          : isPlatform
+            ? qualitiesForFormat(stream, selectedFmt).map((item) => ({
+                value: item.id,
+                label: item.label || item.id,
+              }))
+            : variantOptions(stream);
       for (const opt of opts) {
         const o = document.createElement('option');
         o.value = opt.value;
@@ -773,6 +944,16 @@ function renderStreams(force = false) {
       const fmt = formatEl?.value || activeFormat;
       const quality = qualityEl?.value || '';
       sizeValueEl.textContent = 'checking…';
+
+      if (isPlatform) {
+        const selected = qualitiesForFormat(stream, fmt).find(
+          (item) => item.id === quality,
+        );
+        sizeValueEl.textContent = selected?.sizeBytes
+          ? `${formatSize(selected.sizeBytes)} (from metadata)`
+          : 'resolved by yt-dlp during download';
+        return;
+      }
 
       if (isSpotify) {
         if (fmt === 'flac') {
@@ -892,7 +1073,13 @@ function renderStreams(force = false) {
 
       formatEl.addEventListener('change', () => {
         activeFormat = formatEl.value;
-        if ((isYt || isSpotify) && hasQualityChoice) {
+        if (isPlatform) {
+          const nextQualities = qualitiesForFormat(stream, activeFormat);
+          const showQuality =
+            !isAudioFormat(activeFormat) && nextQualities.length > 1;
+          if (showQuality) populateQualities(activeFormat);
+          if (qualityField) qualityField.hidden = !showQuality;
+        } else if ((isYt || isSpotify) && hasQualityChoice) {
           populateQualities(activeFormat);
         }
         recordChoice({
@@ -1037,7 +1224,13 @@ function renderStreams(force = false) {
 
       downloadBtn.addEventListener('click', () => {
         const fmt = formatEl?.value || activeFormat;
-        const q = (isHls || isYt || isSpotify) ? qualityEl?.value || undefined : undefined;
+        const q =
+          isHls ||
+          isYt ||
+          isSpotify ||
+          (isPlatform && !isAudioFormat(fmt))
+            ? qualityEl?.value || undefined
+            : undefined;
         recordChoice({
           url: stream.url,
           kind: stream.kind,
@@ -1374,6 +1567,7 @@ function fillOptionsForm(s) {
   if (els.saveAs) els.saveAs.checked = !!s.saveAs;
   if (els.highest) els.highest.checked = !!s.preferHighestQuality;
   if (els.ytdlp) els.ytdlp.checked = s.useYtDlp !== false;
+  if (els.adult) els.adult.checked = !!s.showAdultSites;
   if (els.spotifyCookies) els.spotifyCookies.value = s.spotifyCookieFile || '';
   if (els.spotifyUserAuth) els.spotifyUserAuth.checked = !!s.spotifyUserAuth;
   if (els.smart) els.smart.checked = !!s.smartDetection;
@@ -1400,6 +1594,7 @@ function readOptionsForm() {
     saveAs: !!els.saveAs?.checked,
     preferHighestQuality: !!els.highest?.checked,
     useYtDlp: !!els.ytdlp?.checked,
+    showAdultSites: !!els.adult?.checked,
     spotifyCookieFile: (els.spotifyCookies?.value || '').trim(),
     spotifyUserAuth: !!els.spotifyUserAuth?.checked,
     smartDetection: !!els.smart?.checked,
@@ -1705,6 +1900,7 @@ if (browser?.runtime?.onMessage) {
 
 async function init() {
   switchTab('streams');
+  on(els.addForm, 'submit', handleAddSubmit);
   try {
     const settingsRes = await send(MSG.GET_SETTINGS);
     if (settingsRes?.ok) fillOptionsForm(settingsRes.settings);

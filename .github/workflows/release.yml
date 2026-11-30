@@ -112,10 +112,15 @@ jobs:
     needs: [build, build-bot]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Add installer script
+        run: cp install.sh artifacts/install.sh
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -124,7 +129,29 @@ jobs:
           body: |
             Standalone Stream Save CLI/TUI binaries with `yt-dlp` bundled.
 
-            ## Install
+            ## Fast install (Linux x64)
+
+            One command fetches this release and installs `stream-save` (with
+            `yt-dlp` bundled) to `~/.local/bin`:
+
+            ```sh
+            curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | sh
+            ```
+
+            or with `wget`:
+
+            ```sh
+            wget -qO- https://github.com/${{ github.repository }}/releases/latest/download/install.sh | sh
+            ```
+
+            Set `PREFIX` to change the install directory and
+            `STREAM_SAVE_VERSION` to pin a tag:
+
+            ```sh
+            curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.5.0 sh
+            ```
+
+            ## Install from the archive
 
             Download the archive for your platform and unpack it:
 

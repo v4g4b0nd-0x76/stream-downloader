@@ -11,3 +11,6 @@ dist-*/
 web-ext-artifacts/
 .chrome-ext-profile/
 .chrome-ext-profile/
+
+__pycache__/
+*.pyc

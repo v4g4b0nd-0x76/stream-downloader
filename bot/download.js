@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { inspectSource, pickQuality } from '../engine/source.js';
+import { inspectSource, pickQualityFrom } from '../engine/source.js';
+import { isAudioFormat, qualitiesForFormat } from '../lib/platforms.js';
 import { createNodeNativeBridge } from '../engine/native-node.js';
 import { createQueueJobRunner, safeNativeCheck } from '../cli/jobs.js';
 import { mediaMeta } from './media.js';
@@ -62,31 +63,16 @@ export function createDownloader({
     onProgress,
     onSource,
   }) {
-    const source = await inspectSource(url, { fetchImpl, headers, signal });
+    const source = await inspectSource(url, {
+      fetchImpl,
+      headers,
+      native,
+      signal,
+    });
     onSource?.(source);
 
-    const wantedQuality =
-      quality && !/^(best|auto)$/i.test(quality) ? quality : '';
-    let chosenQuality = source.qualities?.[0] || null;
-    if (wantedQuality) {
-      chosenQuality = pickQuality(source, wantedQuality);
-      if (!chosenQuality) {
-        const available = (source.qualities || [])
-          .map((item) => item.label || item.id)
-          .join(', ');
-        if (strictQuality) {
-          throw new Error(
-            `Quality ${wantedQuality} is not available for this link. Available: ${
-              available || 'source only'
-            }`,
-          );
-        }
-        chosenQuality = source.qualities?.[0] || null;
-      }
-    }
-
     const wantedFormat = format && format !== 'auto' ? format : '';
-    let chosenFormat = source.formats?.[0] || '';
+    let chosenFormat = source.defaultFormat || source.formats?.[0] || '';
     if (wantedFormat) {
       if ((source.formats || []).includes(wantedFormat)) {
         chosenFormat = wantedFormat;
@@ -96,6 +82,30 @@ export function createDownloader({
             (source.formats || []).join(', ') || 'source only'
           }`,
         );
+      }
+    }
+
+    const audioOnly = isAudioFormat(chosenFormat);
+    const qualityList = qualitiesForFormat(source, chosenFormat);
+    const wantedQuality =
+      !audioOnly && quality && !/^(best|auto)$/i.test(quality)
+        ? quality
+        : '';
+    let chosenQuality = audioOnly ? null : qualityList[0] || null;
+    if (wantedQuality) {
+      chosenQuality = pickQualityFrom(qualityList, wantedQuality);
+      if (!chosenQuality) {
+        const available = qualityList
+          .map((item) => item.label || item.id)
+          .join(', ');
+        if (strictQuality) {
+          throw new Error(
+            `Quality ${wantedQuality} is not available for this link. Available: ${
+              available || 'source only'
+            }`,
+          );
+        }
+        chosenQuality = qualityList[0] || null;
       }
     }
 
@@ -131,8 +141,14 @@ export function createDownloader({
       outDir,
       index: 0,
       format: chosenFormat,
-      // Labels survive a page re-resolution (fresh signed URL, same tier).
-      qualityId: chosenQuality?.label || chosenQuality?.id || '',
+      // Platform format ids are stable across re-inspection; YouTube keeps the
+      // label so a fresh signed URL still resolves to the same tier.
+      qualityId:
+        audioOnly || !chosenQuality
+          ? ''
+          : source.kind === 'platform' || source.kind === 'generic'
+            ? chosenQuality.id || ''
+            : chosenQuality.label || chosenQuality.id || '',
       bitrate: '',
     };
 
@@ -162,14 +178,21 @@ export function createDownloader({
 
 /**
  * Lightweight link inspector used by the bot to offer quality/format choices
- * before downloading.
+ * before downloading. Passing the native bridge lets platform links expose
+ * their real title, thumbnail, and format list.
  *
  * @param {object} [options]
  * @param {typeof fetch} [options.fetchImpl]
  * @param {Record<string,string>} [options.headers]
+ * @param {object} [options.native]
  */
-export function createInspector({ fetchImpl = fetch, headers = {} } = {}) {
-  return (url, signal) => inspectSource(url, { fetchImpl, headers, signal });
+export function createInspector({
+  fetchImpl = fetch,
+  headers = {},
+  native = null,
+} = {}) {
+  return (url, signal) =>
+    inspectSource(url, { fetchImpl, headers, signal, native });
 }
 
 /**

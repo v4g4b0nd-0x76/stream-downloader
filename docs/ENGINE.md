@@ -24,9 +24,11 @@ cli/ + bin/             Terminal UI and command entry point
 
 The extension imports HLS work through `engine/hls.js`. The CLI uses
 `engine/source.js` for link inspection and `engine/hls.js` /
-`engine/progressive.js` for downloads. YouTube and Spotify go through the same
-Python host in both cases; the extension uses `connectNative`, the CLI uses
-`engine/native-node.js`.
+`engine/progressive.js` for downloads. YouTube, Spotify, and any other
+platform link go through the same Python host in both cases; the extension uses
+`connectNative`, the CLI uses `engine/native-node.js`. `lib/platforms.js` is the
+shared host/category/format registry, and `engine/search.js` fans a query out to
+the native host's search action.
 
 ## Inspect a link
 
@@ -35,13 +37,16 @@ import { inspectSource, pickQuality, pickFormat } from './engine/index.js';
 
 const source = await inspectSource('https://cdn.example/master.m3u8');
 
-console.log(source.kind);       // 'hls' | 'progressive' | 'youtube' | ...
+console.log(source.kind);       // 'hls' | 'progressive' | 'youtube' | 'platform' | 'generic' | ...
 console.log(source.qualities);  // [{ id, label, bandwidth, sizeBytes }, ...]
 console.log(source.formats);    // ['mp4', 'm4a', ...]
 ```
 
-Direct links use fetch only. YouTube and Spotify classification is static; the
-native tools are only needed when downloading:
+Direct links use fetch only. YouTube and Spotify classification is static. Known
+platform hosts are matched by `lib/platforms.js` and enriched through
+`options.native.metadata()` so `source.qualitiesByFormat` reflects the real
+yt-dlp formats. Unknown pages fall back to a generic native job when the bridge
+is available. The native tools are needed when downloading:
 
 ```js
 if (source.requiresNative === 'ytdlp') {
@@ -54,7 +59,25 @@ embedded progressive/HLS URLs (signed CDN links deduped by path, unrelated ids
 filtered out) and returns a normal `progressive`/`hls` source with
 `pageUrl`/`referer` set. Send that `referer` when downloading: the URL's
 `secure=…,<epoch>` suffix is an expiry, so re-inspect the page rather than reuse
-a copied link.
+a copied link. If the page has no embedded media and a native bridge was passed,
+it returns a `generic` source instead of throwing.
+
+## Search across platforms
+
+```js
+import { searchSources } from './engine/index.js';
+
+const results = await searchSources('lofi mix', {
+  native,              // createNodeNativeBridge() or the extension adapter
+  limit: 10,
+  includeAdult: false, // opt-in category
+});
+// [{ url, title, platform, platformLabel, duration, thumbnail }, ...]
+```
+
+Each result URL can be passed straight back to `inspectSource`. The host runs
+yt-dlp with `--dump-single-json --flat-playlist` for each target (YouTube
+`ytsearch`, SoundCloud `scsearch`, and registered site search URLs).
 
 ## Download direct media
 
@@ -91,6 +114,9 @@ const result = await downloadHls({
 The Python host is the single implementation of yt-dlp/spotDL command construction,
 progress parsing, cookies, proxy handling, and error hints.
 
+- **Actions:** `check`, `metadata` (title/chapters/real `formats[]`), `search`
+  (`targets` → flat results), `download` (`formatId` for exact platform
+  renditions), `spotify_download`, `cancel`.
 - **Extension:** `runtime.connectNative('com.stream_save.ytdlp')`
 - **CLI/server:** `createNodeNativeBridge()` from `engine/native-node.js`, which
   spawns `scripts/ytdlp-host.py` with the WebExtension length-prefixed framing.

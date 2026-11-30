@@ -122,6 +122,10 @@
             <span>Use yt-dlp when available</span>
             <input type="checkbox" id="opt-ytdlp" checked />
           </label>
+          <label class="switch-row">
+            <span>Include adult platforms in search</span>
+            <input type="checkbox" id="opt-adult" />
+          </label>
         </section>
 
         <section class="settings-group">
@@ -223,12 +227,26 @@
 
       <main class="main" id="main">
         <div class="tab-panel" id="panel-streams" role="tabpanel" data-panel="streams">
+          <form class="add-bar" id="add-form" autocomplete="off">
+            <input
+              type="text"
+              id="add-input"
+              class="text-input add-input"
+              placeholder="Paste a link or search…"
+              aria-label="Paste a video link or search across platforms"
+              spellcheck="false"
+            />
+            <button type="submit" id="add-submit" class="btn btn-primary btn-small">Add</button>
+          </form>
+          <p class="add-hint" id="add-hint" hidden></p>
+          <ul class="search-result-list" id="search-result-list" hidden></ul>
+
           <div class="empty" id="empty-state">
             <div class="empty-signal" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
             </div>
             <h2>No signal yet</h2>
-            <p>Play the video, then scan the page. HLS, MP4/WebM, player sources and Spotify pages are picked up automatically.</p>
+            <p>Paste any video or music link above, or search by title. HLS, MP4/WebM, player sources, YouTube, Spotify and most streaming sites are picked up automatically.</p>
             <div class="empty-actions">
               <button type="button" id="btn-empty-scan" class="btn btn-secondary">Scan page</button>
               <button type="button" id="btn-empty-reload" class="btn btn-quiet">Reload once</button>

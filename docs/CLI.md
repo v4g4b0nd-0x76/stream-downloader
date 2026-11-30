@@ -1,15 +1,18 @@
 # CLI / TUI
 
 `stream-save` is the terminal front-end for the shared engine. It accepts direct
-HLS/progressive links, YouTube URLs, and Spotify URLs, lets you pick a quality or
-bitrate, and shows live progress.
+HLS/progressive links, YouTube and Spotify URLs, and any site yt-dlp understands
+(Vimeo, Dailymotion, Twitch, SoundCloud, Bandcamp, TikTok, Instagram, and many
+more), lets you pick a real quality or format, and shows live progress. It can
+also search across platforms with `--search`.
 
 ## Requirements
 
 - Node.js 18 or newer.
-- For YouTube: `yt-dlp`, `ffmpeg`, and a JavaScript runtime (`deno`, `bun`, or
-  `node`) on `PATH`. yt-dlp needs the runtime for YouTube signature/n challenges;
-  the native bridge detects it and passes `--js-runtimes`.
+- For YouTube and other platforms: `yt-dlp`, `ffmpeg`, and a JavaScript runtime
+  (`deno`, `bun`, or `node`) on `PATH`. yt-dlp needs the runtime for YouTube
+  signature/n challenges; the native bridge detects it and passes
+  `--js-runtimes`.
 - For Spotify: `spotdl` and `ffmpeg`. For SOCKS5, also
   `pipx inject spotdl pysocks`.
 - No npm dependencies are required for the CLI itself.
@@ -34,7 +37,25 @@ stream-save <url>
 ```bash
 stream-save https://cdn.example/master.m3u8 --list
 stream-save https://cdn.example/master.m3u8 --json
+stream-save https://vimeo.com/123456789 --list
 ```
+
+Platform links are resolved through yt-dlp metadata, so `--list` shows the real
+title, thumbnail, containers, and height/bitrate options. DRM services
+(Deezer, Tidal, Apple Music, Amazon Music) are reported as not downloadable.
+
+## Search across platforms
+
+```bash
+stream-save --search "lofi hip hop"
+stream-save --search "live concert" --json
+stream-save --search "documentary" --adult
+```
+
+`--search` queries YouTube, SoundCloud, and the search pages of other registered
+platforms, prints numbered results, and (interactively) lets you pick one before
+the normal quality/format flow. `--adult` includes adult platform search
+providers; it is off by default.
 
 Example:
 
@@ -356,6 +377,15 @@ stream-save --queue nightly.txt --start-at 22:30 --end-at 06:00 \
 # Spotify playlist/album/artist/track
 stream-save https://open.spotify.com/playlist/... \
   --format mp3 --bitrate 128k --out-dir ~/Downloads --yes
+
+# Any yt-dlp platform, with real formats from metadata
+stream-save https://vimeo.com/123456789 \
+  --quality 1080p --format mp4 --out-dir ~/Downloads --yes
+stream-save https://soundcloud.com/artist/track \
+  --format mp3 --out-dir ~/Downloads --yes
+
+# Search and download the first/best result
+stream-save --search "lofi mix" --format mp3 --out-dir ~/Downloads --yes
 ```
 
 Options:
@@ -383,6 +413,8 @@ Options:
 | `--cli` | Use the classic prompt CLI instead of the full-screen TUI |
 | `--no-tui` | Do not prompt; use flags/defaults |
 | `--list` / `--json` | Inspect only |
+| `--search <query>` | Search YouTube/SoundCloud/site search pages and pick a result |
+| `--adult` | Include adult platform search providers |
 | `--download` | Download after `--list`/`--json` |
 | `--telegram` | Send a YouTube page link to @MegaSaverBot instead of downloading |
 | `--chapters` | Download every detected YouTube chapter separately |
@@ -434,8 +466,8 @@ and warnings stay on stderr.
 - No transcoding: TS stays TS unless the stream is fMP4; progressive files keep
   their source container.
 - DRM/SAMPLE-AES streams are rejected.
-- YouTube/Spotify downloads require their native tools; the CLI does not bundle
-  yt-dlp, ffmpeg, or spotDL.
+- Platform/generic downloads, search, YouTube, and Spotify require their native
+  tools; the CLI does not bundle yt-dlp, ffmpeg, or spotDL.
 - The Telegram handoff is manual and YouTube-only; direct HLS/media and Spotify
   URLs are rejected. No local file is produced for a Telegram handoff.
 - Chapter downloads are YouTube-video-only. The CLI must fetch yt-dlp metadata

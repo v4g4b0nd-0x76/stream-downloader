@@ -67,6 +67,10 @@ export function kindLabel(source) {
   if (source.kind === 'spotify') {
     return `Spotify ${source.spotifyType || 'music'}`;
   }
+  if (source.kind === 'platform') {
+    return `${source.platformLabel || 'Web'} link`;
+  }
+  if (source.kind === 'generic') return 'Web video';
   return 'Direct media';
 }
 
@@ -436,6 +440,8 @@ Inspecting:
   --list                 Print source/quality table and exit
   --json                 Print the source descriptor as JSON
   --download             Download after --list/--json instead of exiting
+  --search <query>       Search YouTube/SoundCloud (and site search URLs)
+  --adult                Include adult platforms in --search
   --telegram             Send a YouTube page link to @MegaSaverBot
                          instead of downloading locally
   --chapters             Download every detected YouTube chapter separately
@@ -477,6 +483,8 @@ Examples:
   stream-save https://www.youtube.com/watch?v=... -q 1080p -f mp4 --out-dir ~/Downloads -y
   stream-save https://www.youtube.com/watch?v=... --chapters -f mp3 --out-dir ~/Downloads -y
   stream-save https://www.youtube.com/watch?v=... --telegram
+  stream-save --search "lofi mix" -f mp3 --out-dir ~/Downloads -y
+  stream-save https://vimeo.com/123456789 -q 1080p -f mp4 --out-dir ~/Downloads -y
   stream-save https://open.spotify.com/playlist/... -f mp3 -b 128k --out-dir ~/Downloads -y
   stream-save https://cdn.example/master.m3u8 --list
   stream-save https://cdn.example/master.m3u8 --json

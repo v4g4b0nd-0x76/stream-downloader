@@ -38,6 +38,8 @@ export function parseArgs(argv = []) {
     startAt: '',
     endAt: '',
     jobs: 2,
+    search: '',
+    adult: false,
   };
 
   const positional = [];
@@ -184,6 +186,12 @@ export function parseArgs(argv = []) {
           throw new Error('--jobs must be a positive number');
         }
         opts.jobs = Math.min(8, Math.round(opts.jobs));
+        break;
+      case '--search':
+        opts.search = next();
+        break;
+      case '--adult':
+        opts.adult = true;
         break;
       default:
         if (flag.startsWith('-')) {

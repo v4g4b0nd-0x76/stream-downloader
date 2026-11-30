@@ -620,8 +620,116 @@ JSON
     assert.equal(meta.title, 'Chaptered Video');
     assert.equal(meta.duration, 300);
     assert.equal(meta.formatCount, 1);
+    assert.ok(Array.isArray(meta.formats));
+    assert.equal(meta.formats.length, 1);
+    assert.equal(meta.formats[0].ext, 'mp4');
     assert.equal(meta.chapters.length, 2);
     assert.equal(meta.chapters[0].title, 'Intro');
     assert.equal(meta.chapters[1].start, 100);
+  });
+
+  it('searches platform targets and returns flat-playlist results', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-search-'));
+    const argsFile = path.join(tmp, 'args.txt');
+    const fakeYtDlp = path.join(tmp, 'yt-dlp');
+    fs.writeFileSync(
+      fakeYtDlp,
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$YTDLP_ARGS_FILE"
+cat <<'JSON'
+{"_type":"playlist","entries":[{"id":"abc","title":"Song A","duration":123,"url":"https://www.youtube.com/watch?v=abc","ie_key":"Youtube"},{"id":"def","title":"Song B","duration":45,"url":"https://www.youtube.com/watch?v=def"}]}
+JSON
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: {
+        ...process.env,
+        YTDLP_BIN: fakeYtDlp,
+        YTDLP_ARGS_FILE: argsFile,
+      },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'search',
+        jobId: 'search-job',
+        query: 'song',
+        limit: 2,
+        targets: [
+          { id: 'youtube', label: 'YouTube', url: 'ytsearch2:song' },
+        ],
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const res = await reader.waitFor((m) => m.type === 'search');
+    proc.kill();
+
+    assert.equal(res.ok, true);
+    assert.equal(res.results.length, 2);
+    assert.equal(res.results[0].source, 'youtube');
+    assert.equal(res.results[0].sourceLabel, 'YouTube');
+    assert.equal(res.results[0].title, 'Song A');
+    assert.ok(res.results[0].url.includes('youtube.com/watch'));
+
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    assert.ok(args.includes('--flat-playlist'));
+    assert.ok(args.includes('ytsearch2:song'));
+  });
+
+  it('uses an explicit format id for platform downloads', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stream-save-format-'));
+    const argsFile = path.join(tmp, 'args.txt');
+    const fakeYtDlp = path.join(tmp, 'yt-dlp');
+    fs.writeFileSync(
+      fakeYtDlp,
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$YTDLP_ARGS_FILE"
+echo "[download] Destination: /tmp/Downloads/Clip.mp4"
+echo "[download] 100% of 1.00MiB at 1.00MiB/s ETA 00:00"
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const proc = spawn('python3', [hostScript], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: {
+        ...process.env,
+        YTDLP_BIN: fakeYtDlp,
+        YTDLP_ARGS_FILE: argsFile,
+      },
+    });
+    const reader = createMessageReader(proc);
+
+    const payload = Buffer.from(
+      JSON.stringify({
+        action: 'download',
+        jobId: 'format-job',
+        url: 'https://vimeo.com/123',
+        format: 'mp4',
+        formatId: '137+140',
+        outputDir: path.join(tmp, 'downloads'),
+      }),
+      'utf-8',
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(payload.length, 0);
+    proc.stdin.write(Buffer.concat([header, payload]));
+
+    const done = await reader.waitFor((m) => m.type === 'done');
+    proc.kill();
+
+    const args = fs.readFileSync(argsFile, 'utf8').split('\n');
+    assert.equal(args[args.indexOf('-f') + 1], '137+140');
+    assert.equal(args[args.indexOf('--merge-output-format') + 1], 'mp4');
+    assert.equal(done.filename, 'Clip.mp4');
   });
 });
