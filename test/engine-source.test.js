@@ -165,4 +165,103 @@ describe('engine source inspection', () => {
       /does not look like a direct media stream/i,
     );
   });
+
+  it('resolves known platforms through native metadata', async () => {
+    const fetchImpl = async () => {
+      throw new Error('platform inspection should use the native bridge');
+    };
+    const native = {
+      metadata: async (payload) => {
+        assert.equal(payload.url, 'https://vimeo.com/123');
+        return {
+          title: 'Vimeo Clip',
+          duration: 42,
+          thumbnail: 'https://i.example/cover.jpg',
+          uploader: 'Creator',
+          formats: [
+            {
+              format_id: 'hls-1080',
+              ext: 'mp4',
+              vcodec: 'avc1',
+              acodec: 'mp4a',
+              height: 1080,
+              fps: 30,
+              tbr: 3000,
+            },
+            {
+              format_id: 'audio-128',
+              ext: 'm4a',
+              vcodec: 'none',
+              acodec: 'mp4a',
+              abr: 128,
+            },
+          ],
+        };
+      },
+    };
+
+    const source = await inspectSource('https://vimeo.com/123', {
+      fetchImpl,
+      native,
+    });
+
+    assert.equal(source.kind, 'platform');
+    assert.equal(source.platform, 'vimeo');
+    assert.equal(source.platformLabel, 'Vimeo');
+    assert.equal(source.title, 'Vimeo Clip');
+    assert.equal(source.coverUrl, 'https://i.example/cover.jpg');
+    assert.equal(source.requiresNative, 'ytdlp');
+    assert.ok(source.formats.includes('mp4'));
+    assert.ok(source.qualities.some((q) => q.label.includes('1080p')));
+  });
+
+  it('rejects DRM-protected platform links', async () => {
+    const fetchImpl = async () => {
+      throw new Error('no network');
+    };
+    await assert.rejects(
+      () => inspectSource('https://www.deezer.com/track/1', { fetchImpl }),
+      /DRM-protected/i,
+    );
+  });
+
+  it('falls back to a generic yt-dlp job for unknown HTML pages', async () => {
+    const fetchImpl = async (_url, init = {}) => {
+      if (init.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('<html><title>Random</title></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    };
+    const native = {
+      metadata: async () => ({
+        title: 'Generic Clip',
+        duration: 12,
+        formats: [
+          {
+            format_id: '1',
+            ext: 'mp4',
+            vcodec: 'avc1',
+            acodec: 'mp4a',
+            height: 720,
+          },
+        ],
+      }),
+    };
+
+    const source = await inspectSource('https://unknown.example/watch/1', {
+      fetchImpl,
+      native,
+    });
+
+    assert.equal(source.kind, 'generic');
+    assert.equal(source.title, 'Generic Clip');
+    assert.equal(source.requiresNative, 'ytdlp');
+    assert.equal(source.formats[0], 'mp4');
+  });
 });

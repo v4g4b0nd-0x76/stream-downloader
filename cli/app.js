@@ -12,8 +12,14 @@ import path from 'node:path';
 import {
   inspectSource,
   pickQuality,
+  pickQualityFrom,
   pickSpotifyBitrate,
 } from '../engine/source.js';
+import { searchSources } from '../engine/search.js';
+import {
+  isAudioFormat,
+  qualitiesForFormat,
+} from '../lib/platforms.js';
 import { formatDuration, formatSpeed } from '../engine/format.js';
 import { parseChapterDescription } from '../lib/chapters.js';
 import { canHandoffSource, telegramDeepLink } from '../lib/telegram.js';
@@ -52,7 +58,7 @@ const STATUS_ICONS = {
 const KEYBINDINGS = [
   '/          command palette: audio, video, best, 720, start, …',
   'Space      start the selected item (same as d)',
-  'a          add a link to the queue',
+  'a          add a link or search across platforms',
   'd / Enter  download the selected item (arm it now)',
   'D          download every item now',
   'v          switch the selected item to video (mp4)',
@@ -119,6 +125,18 @@ export function chooseDefaults(source, opts) {
       qualityId = quality?.id || 'best';
     }
     return { format, qualityId, bitrate: '' };
+  }
+
+  if (source.kind === 'platform' || source.kind === 'generic') {
+    const format = opts.format || source.defaultFormat || source.formats[0];
+    const qualities = qualitiesForFormat(source, format);
+    if (isAudioFormat(format)) {
+      return { format, qualityId: '', bitrate: '' };
+    }
+    const quality = opts.quality
+      ? pickQualityFrom(qualities, opts.quality)
+      : qualities[0];
+    return { format, qualityId: quality?.id || '', bitrate: '' };
   }
 
   const format = opts.format || source.formats[0];
@@ -335,7 +353,14 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
     item.status = 'inspecting';
     requestRender();
     try {
-      const source = await inspectSource(item.url, { fetchImpl, headers });
+      const source = await inspectSource(item.url, {
+        fetchImpl,
+        headers,
+        native,
+        proxy: opts.proxy || '',
+        cookiesFromBrowser: opts.cookiesFromBrowser || '',
+        playerClient: opts.playerClient || '',
+      });
       item.source = source;
       item.choice = chooseDefaults(source, opts);
       item.status = item.start && item.start > Date.now() ? 'waiting' : 'ready';
@@ -349,6 +374,36 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
       logLine(`✖ ${baseName(item.outDir)} · ${item.error}`);
     }
     requestRender();
+  }
+
+  async function addFromInput(value) {
+    const text = String(value || '').trim();
+    if (!text) return;
+    if (/^https?:\/\//i.test(text) || /^spotify:/i.test(text)) {
+      addItem(text);
+      return;
+    }
+    logLine(`searching “${text}”…`);
+    try {
+      const results = await searchSources(text, {
+        native,
+        limit: 5,
+        includeAdult: opts.adult,
+        signal,
+      });
+      if (!results.length) {
+        logLine('search: no results');
+        return;
+      }
+      for (const result of results) {
+        addItem(result.url, { title: result.title });
+      }
+      logLine(
+        `search: added ${results.length} result${results.length === 1 ? '' : 's'}`,
+      );
+    } catch (err) {
+      logLine(`search failed: ${err?.message || err}`);
+    }
   }
 
   async function loadChapters(item) {
@@ -621,10 +676,7 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
         logLine(paused ? '‖ dispatcher paused' : '▶ dispatcher running');
         break;
       case 'add':
-        openInput('Link to add', '', (value) => {
-          const url = String(value || '').trim();
-          if (url) addItem(url);
-        });
+        openInput('Link to add or search', '', addFromInput);
         break;
       case 'schedule':
         scheduleSelected();
@@ -1043,10 +1095,7 @@ export async function runTuiApp(opts, { native, fetchImpl, headers, signal }) {
         requestRender();
         break;
       case 'a':
-        openInput('Link to add', '', (value) => {
-          const url = String(value || '').trim();
-          if (url) addItem(url);
-        });
+        openInput('Link to add or search', '', addFromInput);
         break;
       case 'd':
         downloadSelected();

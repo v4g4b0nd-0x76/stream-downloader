@@ -14,10 +14,24 @@
 export {
   inspectSource,
   pickQuality,
+  pickQualityFrom,
   pickFormat,
   pickSpotifyBitrate,
   isYouTubeUrl,
 } from './source.js';
+
+export {
+  searchSources,
+  normalizeSearchResults,
+  searchTargetsFor,
+} from './search.js';
+
+export {
+  PLATFORMS,
+  PLATFORM_CATEGORIES,
+  matchPlatform,
+  qualitiesForFormat,
+} from '../lib/platforms.js';
 
 export {
   downloadHls,

@@ -12,6 +12,12 @@ import {
   extractYoutubePlaylistId,
 } from '../lib/smart-detect.js';
 import { parseSpotifyUrl, spotifyLabel, createSpotifyFormats } from '../lib/spotify.js';
+import {
+  matchPlatform,
+  formatsFromMetadata,
+  qualitiesFromMetadata,
+  defaultFormatFor,
+} from '../lib/platforms.js';
 import { extractPageMedia } from '../lib/page-media.js';
 import { inspectPlaylist } from './hls.js';
 import {
@@ -355,6 +361,112 @@ async function inspectYouTubeSource(url, options) {
 }
 
 /**
+ * Apply yt-dlp metadata (title, duration, real formats) to a source.
+ *
+ * @param {object} source
+ * @param {object} meta
+ * @param {object|null} platform
+ */
+function applyNativeMetadata(source, meta, platform) {
+  if (meta.title) source.title = String(meta.title);
+  if (Number(meta.duration) > 0) source.duration = Number(meta.duration);
+  if (meta.thumbnail) source.coverUrl = String(meta.thumbnail);
+  if (meta.uploader) source.uploader = String(meta.uploader);
+  if (meta.extractor) source.extractor = String(meta.extractor);
+  if (meta.webpageUrl) source.webpageUrl = String(meta.webpageUrl);
+  if (meta.isLive) source.isLive = true;
+
+  const rawFormats = Array.isArray(meta.formats) ? meta.formats : [];
+  const formats = formatsFromMetadata(rawFormats, platform);
+  source.formats = formats;
+  source.formatCount = rawFormats.length;
+
+  if (rawFormats.length) {
+    const defaultFormat = defaultFormatFor(platform, formats);
+    const { byFormat } = qualitiesFromMetadata(rawFormats, {
+      formats,
+      platform,
+    });
+    source.defaultFormat = defaultFormat;
+    source.qualitiesByFormat = byFormat;
+    if (Array.isArray(byFormat[defaultFormat]) && byFormat[defaultFormat].length) {
+      source.qualities = byFormat[defaultFormat];
+    }
+  }
+}
+
+/**
+ * Resolve a platform link (or any URL yt-dlp understands) through the native
+ * host. The descriptor is returned even when metadata is unavailable, so the
+ * download can still be attempted and report a precise host error.
+ *
+ * @param {object} options
+ * @param {string} options.url
+ * @param {object|null} [options.platform]
+ * @param {object} options.options
+ * @returns {Promise<object|null>}
+ */
+async function inspectNativeSource({ url, platform = null, options = {} }) {
+  if (platform?.native === 'spotdl') {
+    throw new Error(`Unsupported ${platform.label} URL: ${url}`);
+  }
+  if (platform && platform.downloadable === false) {
+    throw new Error(
+      `${platform.label} streams are DRM-protected and cannot be downloaded. ` +
+        'Use a DRM-free source or a direct media link instead.',
+    );
+  }
+
+  const native = options.native;
+  // Unknown pages only become a generic native job when the bridge can inspect
+  // them; otherwise keep the explicit "not media" error for direct callers.
+  if (!platform && !native?.metadata) return null;
+
+  const formats = platform?.formats?.length
+    ? [...platform.formats]
+    : ['mp4', 'mp3'];
+  const defaultFormat = defaultFormatFor(platform, formats);
+  const source = {
+    kind: platform ? 'platform' : 'generic',
+    platform: platform?.id || 'web',
+    platformLabel: platform?.label || 'Web',
+    category: platform?.category || 'web',
+    url,
+    title: platform ? `${platform.label} link` : titleFromUrl(url),
+    type: 'platform',
+    qualities: [{ id: 'best', label: 'Best available', sizeBytes: null }],
+    formats,
+    defaultFormat,
+    warnings: [],
+    sizeBytes: null,
+    requiresNative: 'ytdlp',
+    downloadable: true,
+  };
+
+  if (native?.metadata) {
+    try {
+      const meta = await native.metadata(
+        {
+          jobId: `inspect-${Date.now()}`,
+          url,
+          proxy: options.proxy || '',
+          cookiesFromBrowser: options.cookiesFromBrowser || '',
+          playerClient: options.playerClient || '',
+        },
+        { signal: options.signal },
+      );
+      applyNativeMetadata(source, meta || {}, platform);
+    } catch (err) {
+      source.warnings.push(
+        `Could not read ${source.platformLabel} metadata: ${err?.message || err}`,
+      );
+    }
+  }
+
+  return source;
+}
+
+/**
  * Inspect a link and return a source descriptor with choices.
  *
  * @param {string} input
@@ -362,7 +474,10 @@ async function inspectYouTubeSource(url, options) {
  * @param {typeof fetch} [options.fetchImpl]
  * @param {AbortSignal} [options.signal]
  * @param {Record<string,string>} [options.headers]
- * @param {object} [options.native] Reserved for future native metadata checks
+ * @param {object} [options.native] Native bridge ({ metadata }) for platform links
+ * @param {string} [options.proxy]
+ * @param {string} [options.cookiesFromBrowser]
+ * @param {string} [options.playerClient]
  * @returns {Promise<object>}
  */
 export async function inspectSource(input, options = {}) {
@@ -407,12 +522,21 @@ export async function inspectSource(input, options = {}) {
     return inspectProgressiveSource({ url, fetchImpl, signal, headers });
   }
 
+  // Known platform pages go through yt-dlp; direct media above keeps the
+  // dependency-free path even when it is hosted on a platform domain.
+  const platform = matchPlatform(url);
+  if (platform) {
+    return inspectNativeSource({ url, platform, options });
+  }
+
   // Unknown URL: inspect headers first, then sniff only small/generic bodies.
   let probe;
   try {
     probe = await probeProgressive(url, { fetchImpl, signal, headers });
   } catch (err) {
     if (strongHls) throw err;
+    const fallback = await inspectNativeSource({ url, options });
+    if (fallback) return fallback;
     throw new Error(
       `Could not read this URL as media. Use a direct .m3u8 or media file link, or a YouTube/Spotify URL. (${err.message})`,
     );
@@ -423,7 +547,13 @@ export async function inspectSource(input, options = {}) {
   }
 
   if (/^(text\/html|application\/xhtml\+xml)/i.test(probe.contentType)) {
-    return inspectPageSource({ url, fetchImpl, signal, headers });
+    try {
+      return await inspectPageSource({ url, fetchImpl, signal, headers });
+    } catch (err) {
+      const fallback = await inspectNativeSource({ url, options });
+      if (fallback) return fallback;
+      throw err;
+    }
   }
 
   if (
@@ -460,6 +590,9 @@ export async function inspectSource(input, options = {}) {
     };
   }
 
+  const fallback = await inspectNativeSource({ url, options });
+  if (fallback) return fallback;
+
   throw new Error(
     `That URL does not look like a direct media stream (Content-Type: ${probe.contentType || 'unknown'}). ` +
       'Use a direct .m3u8/media link, or a YouTube/Spotify page URL.',
@@ -473,18 +606,28 @@ export async function inspectSource(input, options = {}) {
  * @param {string|number} [wanted]
  */
 export function pickQuality(source, wanted) {
-  const qualities = source?.qualities || [];
-  if (!qualities.length) return null;
-  if (wanted == null || wanted === '') return qualities[0];
+  return pickQualityFrom(source?.qualities || [], wanted);
+}
+
+/**
+ * Pick a quality from an explicit list (used when audio/video choices differ).
+ *
+ * @param {object[]} qualities
+ * @param {string|number} [wanted]
+ */
+export function pickQualityFrom(qualities, wanted) {
+  const list = Array.isArray(qualities) ? qualities : [];
+  if (!list.length) return null;
+  if (wanted == null || wanted === '') return list[0];
 
   const index = Number(wanted);
-  if (Number.isInteger(index) && index >= 1 && index <= qualities.length) {
-    return qualities[index - 1];
+  if (Number.isInteger(index) && index >= 1 && index <= list.length) {
+    return list[index - 1];
   }
 
   const needle = String(wanted).trim().toLowerCase();
   return (
-    qualities.find(
+    list.find(
       (q) =>
         String(q.id).toLowerCase() === needle ||
         String(q.label).toLowerCase() === needle ||
@@ -535,6 +678,7 @@ export function pickSpotifyBitrate(source, wanted, hasCookies = false) {
 export default {
   inspectSource,
   pickQuality,
+  pickQualityFrom,
   pickFormat,
   pickSpotifyBitrate,
   isYouTubeUrl,

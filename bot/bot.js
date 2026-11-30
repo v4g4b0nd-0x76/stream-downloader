@@ -58,6 +58,7 @@ export function createBot({
   api,
   downloader,
   inspector = null,
+  searcher = null,
   onJob = null,
   versionText = async () =>
     `Stream Save bot ${APP_VERSION}\nNode ${process.version}`,
@@ -71,6 +72,8 @@ export function createBot({
   const chats = new Map();
   /** @type {Map<string, object>} */
   const pending = new Map();
+  /** @type {Map<string, object>} */
+  const searches = new Map();
   let counter = 0;
 
   const nextId = (prefix) => `${prefix}${(counter += 1)}`;
@@ -442,6 +445,72 @@ export function createBot({
   }
 
   /**
+   * Search across enabled platforms and offer the results as buttons.
+   *
+   * @param {number|string} chatId
+   * @param {string} query
+   */
+  async function handleSearch(chatId, query) {
+    const text = String(query || '').trim();
+    if (!text) {
+      await api.sendMessage(chatId, 'Use /search <query> or send a title to search.');
+      return;
+    }
+    if (!searcher) {
+      await api.sendMessage(chatId, 'Search is not available in this build.');
+      return;
+    }
+
+    try {
+      await api.sendMessage(chatId, `🔎 Searching for “${short(text, 80)}”…`);
+    } catch {
+      // A status message is best-effort; the results follow.
+    }
+
+    let results = [];
+    try {
+      results = await searcher(text, { limit: 8 });
+    } catch (err) {
+      await api.sendMessage(chatId, `❌ Search failed: ${err?.message || err}`);
+      return;
+    }
+    if (!results.length) {
+      await api.sendMessage(chatId, `No results for “${short(text, 80)}”.`);
+      return;
+    }
+
+    const entry = {
+      id: nextId('s'),
+      chatId: String(chatId),
+      results,
+      createdAt: Date.now(),
+    };
+    searches.set(entry.id, entry);
+    for (const [key, value] of searches) {
+      if (Date.now() - value.createdAt > PENDING_TTL_MS) searches.delete(key);
+    }
+
+    const rows = results.slice(0, 8).map((result, index) => [
+      {
+        text: `${index + 1}. ${short(result.title, 46)}${
+          result.platformLabel ? ` · ${short(result.platformLabel, 14)}` : ''
+        }`,
+        callback_data: `sr:${entry.id}:${index}`,
+      },
+    ]);
+
+    await api.sendMessage(
+      chatId,
+      [
+        `🔎 Results for “${short(text, 80)}”`,
+        '',
+        'Pick a result to see its qualities and download it.',
+      ].join('\n'),
+      { reply_markup: { inline_keyboard: rows } },
+    );
+  }
+
+  /**
    * Inspect a link and offer its quality/format choices.
    *
    * @param {number|string} chatId
@@ -566,6 +635,9 @@ export function createBot({
         }
         return;
       }
+      case 'search':
+        await handleSearch(chatId, command.arg);
+        return;
       case 'cancel':
         await handleCancel(chatId);
         return;
@@ -626,6 +698,36 @@ export function createBot({
       await safeEdit(chatId, messageId, `🛑 Cancelled: ${short(label, 120)}`, {
         reply_markup: { inline_keyboard: [] },
       });
+      return;
+    }
+
+    if (data.startsWith('sr:')) {
+      const [, searchId, rawIndex] = data.split(':');
+      const entry = searches.get(searchId);
+      if (
+        !entry ||
+        entry.chatId !== String(chatId) ||
+        Date.now() - entry.createdAt > PENDING_TTL_MS
+      ) {
+        searches.delete(searchId);
+        await answer('These results expired — search again.', true);
+        return;
+      }
+      const result = entry.results[Number(rawIndex)];
+      if (!result) {
+        await answer('That result is no longer available.', true);
+        return;
+      }
+      await answer('Inspecting…');
+      await safeEdit(
+        chatId,
+        messageId,
+        `🔎 ${short(result.title, 100)}${
+          result.platformLabel ? `\n${result.platformLabel}` : ''
+        }`,
+        { reply_markup: { inline_keyboard: [] } },
+      );
+      await handleLink(chatId, result.url);
       return;
     }
 
@@ -729,9 +831,13 @@ export function createBot({
 
     const urls = extractUrls(text);
     if (!urls.length) {
+      if (text.length >= 2) {
+        await handleSearch(message.chat.id, text);
+        return;
+      }
       await api.sendMessage(
         message.chat.id,
-        'Send me a video link (HLS, MP4/WebM, YouTube, or Spotify), or /help for commands.',
+        'Send me a video link or a search query, or /help for commands.',
       );
       return;
     }
@@ -796,6 +902,7 @@ export function createBot({
     states,
     jobs,
     pending,
+    searches,
   };
 }
 

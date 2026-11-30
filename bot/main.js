@@ -8,6 +8,7 @@
 
 import { makeBrowserFetch } from '../lib/browser-fetch.js';
 import { createNodeNativeBridge } from '../engine/native-node.js';
+import { searchSources } from '../engine/search.js';
 import { safeNativeCheck } from '../cli/jobs.js';
 import { parseBotConfig, BOT_HELP } from './config.js';
 import { createTelegramApi } from './telegram-api.js';
@@ -100,11 +101,23 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const downloader =
     deps.downloader || createDownloader({ config, fetchImpl, native });
   const inspector =
-    deps.inspector || createInspector({ fetchImpl });
+    deps.inspector || createInspector({ fetchImpl, native });
+  const searcher =
+    deps.searcher ||
+    ((query, options = {}) =>
+      searchSources(query, { native, ...options }));
   const versionText = deps.versionText || (() => buildVersionText(native));
   const bot =
     deps.bot ||
-    createBot({ config, api, downloader, inspector, versionText, logger });
+    createBot({
+      config,
+      api,
+      downloader,
+      inspector,
+      searcher,
+      versionText,
+      logger,
+    });
 
   const controller = new AbortController();
   const stop = () => controller.abort();

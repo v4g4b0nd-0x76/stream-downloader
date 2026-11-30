@@ -314,6 +314,49 @@ def youtube_extractor_hint(text):
     return ''
 
 
+VIDEO_FORMATS = {'mp4', 'webm', 'mkv', 'mov', 'flv', '3gp', 'm4v'}
+AUDIO_FORMATS = {'mp3', 'm4a', 'opus', 'flac', 'ogg', 'wav', 'aac'}
+
+
+def normalize_formats(info):
+    """Reduce yt-dlp's format list to the fields the engine needs."""
+    formats = []
+    for raw in info.get('formats') or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            formats.append({
+                'format_id': str(raw.get('format_id') or ''),
+                'ext': str(raw.get('ext') or ''),
+                'vcodec': str(raw.get('vcodec') or ''),
+                'acodec': str(raw.get('acodec') or ''),
+                'height': int(float(raw.get('height') or 0)),
+                'width': int(float(raw.get('width') or 0)),
+                'fps': float(raw.get('fps') or 0),
+                'abr': float(raw.get('abr') or 0),
+                'tbr': float(raw.get('tbr') or 0),
+                'filesize': int(float(raw.get('filesize') or 0)),
+                'filesize_approx': int(float(raw.get('filesize_approx') or 0)),
+                'format_note': str(raw.get('format_note') or ''),
+            })
+        except (TypeError, ValueError):
+            continue
+    return formats
+
+
+def metadata_common(payload):
+    """Flags shared by metadata/search extraction."""
+    cmd = []
+    js_runtime = resolve_js_runtime()
+    if js_runtime:
+        cmd.extend(['--js-runtimes', js_runtime[0]])
+    proxy = (payload.get('proxy') or '').strip()
+    if proxy:
+        cmd.extend(['--proxy', proxy])
+    cmd.extend(youtube_client_options(payload))
+    return cmd
+
+
 def handle_metadata(payload):
     job_id = payload.get('jobId', '')
     url = (payload.get('url') or '').strip()
@@ -398,6 +441,7 @@ def handle_metadata(payload):
             continue
         chapters.append({'start': start, 'end': max(0, end), 'title': title})
 
+    raw_formats = info.get('formats') or []
     send_message({
         'type': 'metadata',
         'jobId': job_id,
@@ -406,7 +450,130 @@ def handle_metadata(payload):
         'duration': float(info.get('duration') or 0),
         'description': str(info.get('description') or ''),
         'chapters': chapters,
-        'formatCount': len(info.get('formats') or []),
+        'formatCount': len(raw_formats),
+        'formats': normalize_formats(info),
+        'thumbnail': str(info.get('thumbnail') or ''),
+        'uploader': str(info.get('uploader') or info.get('channel') or ''),
+        'extractor': str(info.get('extractor_key') or info.get('extractor') or ''),
+        'webpageUrl': str(info.get('webpage_url') or ''),
+        'isLive': bool(info.get('is_live')),
+    })
+
+
+def search_entry_url(entry, source_id):
+    url = entry.get('url') or entry.get('webpage_url') or ''
+    if isinstance(url, str) and url.startswith('http'):
+        return url
+    page = entry.get('webpage_url')
+    if isinstance(page, str) and page.startswith('http'):
+        return page
+    video_id = entry.get('id')
+    ie_key = str(entry.get('ie_key') or entry.get('extractor_key') or source_id or '').lower()
+    if video_id and 'youtube' in ie_key:
+        return f'https://www.youtube.com/watch?v={video_id}'
+    return ''
+
+
+def handle_search(payload):
+    job_id = payload.get('jobId', '')
+    query = (payload.get('query') or '').strip()
+    targets = payload.get('targets') or []
+    try:
+        limit = max(1, min(25, int(payload.get('limit') or 10)))
+    except (TypeError, ValueError):
+        limit = 10
+
+    if not query or not targets:
+        send_message({
+            'type': 'search',
+            'jobId': job_id,
+            'ok': True,
+            'query': query,
+            'results': [],
+            'warnings': ['A query and at least one provider are required.'],
+        })
+        return
+
+    ytdlp_bin = resolve_ytdlp()
+    if not ytdlp_bin:
+        send_message({
+            'type': 'error',
+            'jobId': job_id,
+            'ok': False,
+            'error': 'yt-dlp is not available to the native host.',
+        })
+        return
+
+    results = []
+    warnings = []
+    for target in targets[:8]:
+        if not isinstance(target, dict):
+            continue
+        target_url = str(target.get('url') or '').strip()
+        if not target_url:
+            continue
+        source_id = str(target.get('id') or '')
+        source_label = str(target.get('label') or source_id or 'Web')
+        cmd = [
+            ytdlp_bin,
+            '--dump-single-json',
+            '--flat-playlist',
+            '--no-warnings',
+            '--ignore-errors',
+            '--playlist-end', str(limit),
+        ]
+        cmd.extend(metadata_common(payload))
+        cmd.append(target_url)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        except Exception as exc:
+            warnings.append(f'{source_label}: {exc}')
+            continue
+        if proc.returncode != 0:
+            lines = [line.strip() for line in (proc.stderr or '').splitlines() if line.strip()]
+            warnings.append(f'{source_label}: {lines[-1] if lines else "search failed"}')
+            continue
+        try:
+            info = json.loads(proc.stdout)
+        except Exception as exc:
+            warnings.append(f'{source_label}: bad JSON ({exc})')
+            continue
+        entries = info.get('entries') if isinstance(info, dict) else None
+        if entries is None:
+            entries = [info]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            url = search_entry_url(entry, source_id)
+            if not url:
+                continue
+            thumbnails = entry.get('thumbnails') or []
+            thumbnail = entry.get('thumbnail') or ''
+            if not thumbnail and thumbnails:
+                thumbnail = thumbnails[-1].get('url') or ''
+            results.append({
+                'id': str(entry.get('id') or ''),
+                'url': url,
+                'title': str(entry.get('title') or ''),
+                'duration': float(entry.get('duration') or 0),
+                'thumbnail': str(thumbnail or ''),
+                'uploader': str(entry.get('uploader') or entry.get('channel') or ''),
+                'extractor': str(entry.get('extractor_key') or entry.get('extractor') or ''),
+                'source': source_id,
+                'sourceLabel': source_label,
+            })
+            if len(results) >= 40:
+                break
+        if len(results) >= 40:
+            break
+
+    send_message({
+        'type': 'search',
+        'jobId': job_id,
+        'ok': True,
+        'query': query,
+        'results': results,
+        'warnings': warnings,
     })
 
 
@@ -564,11 +731,21 @@ def handle_download(payload):
         if ffmpeg_bin:
             cmd.append('--force-keyframes-at-cuts')
 
-    is_audio = target_format == 'mp3' or target_format == 'm4a' or quality == 'best_audio' or 'audio' in quality.lower()
+    format_id = (payload.get('formatId') or '').strip()
+    is_audio = (
+        target_format in AUDIO_FORMATS
+        or quality == 'best_audio'
+        or 'audio' in quality.lower()
+    )
 
     if is_audio:
-        audio_fmt = 'mp3' if target_format == 'mp3' or target_format == 'auto' else target_format
+        audio_fmt = target_format if target_format in AUDIO_FORMATS else 'mp3'
+        if format_id:
+            cmd.extend(['-f', format_id])
         cmd.extend(['-x', '--audio-format', audio_fmt, '--audio-quality', '0'])
+    elif format_id:
+        merge_format = target_format if target_format in VIDEO_FORMATS else 'mp4'
+        cmd.extend(['-f', format_id, '--merge-output-format', merge_format])
     else:
         # Prefer MP4/AAC when available, then fall back to any video/audio pair.
         # At 480p and below prefer a single progressive file: one connection
@@ -1287,6 +1464,9 @@ def main():
                 t.start()
             elif action == 'metadata':
                 t = threading.Thread(target=handle_metadata, args=(msg,), daemon=True)
+                t.start()
+            elif action == 'search':
+                t = threading.Thread(target=handle_search, args=(msg,), daemon=True)
                 t.start()
             elif action == 'cancel':
                 handle_cancel(msg)

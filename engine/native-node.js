@@ -148,7 +148,7 @@ export function createNodeNativeBridge(options = {}) {
             fail(new Error('Download cancelled'));
             return;
           }
-          if (msg.type === 'metadata') {
+          if (msg.type === 'metadata' || msg.type === 'search') {
             finish(msg);
             return;
           }
@@ -255,6 +255,14 @@ export function createNodeNativeBridge(options = {}) {
      */
     metadata: (payload, opts = {}) =>
       run({ action: 'metadata', ...payload }, opts),
+
+    /**
+     * Search platform targets with yt-dlp's flat-playlist JSON.
+     * @param {object} payload
+     * @param {object} [opts]
+     */
+    search: (payload, opts = {}) =>
+      run({ action: 'search', ...payload }, opts),
   };
 }
 

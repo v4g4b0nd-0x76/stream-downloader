@@ -6,6 +6,8 @@ import { browser } from './lib/browser.js';
 import { MSG } from './lib/messages.js';
 import { parsePlaylist } from './lib/m3u8-parser.js';
 import { downloadHls, inspectPlaylist } from './engine/hls.js';
+import { inspectSource } from './engine/source.js';
+import { searchSources } from './engine/search.js';
 import { resolveAudioContainer } from './download/muxer.js';
 import { saveBlobForDownload } from './lib/save-download.js';
 import {
@@ -65,6 +67,7 @@ import {
  * }} DetectedStream
  */
 
+const MANUAL_TAB = 'manual';
 const memoryStreams = new Map();
 const watchingTabs = new Set();
 let watchingEnabled = true;
@@ -111,16 +114,23 @@ async function saveAllStreams(all) {
   }
   memoryStreams.clear();
   for (const [tabId, streams] of Object.entries(all)) {
-    memoryStreams.set(Number(tabId), streams);
+    memoryStreams.set(String(tabId), streams);
   }
+}
+
+function visibleStreams(list) {
+  return consolidateHlsStreams(
+    (list || []).filter((s) => !(s.kind === 'hls' && isSpotifyMediaHost(s.url))),
+  ).sort((a, b) => detectionRank(b) - detectionRank(a));
 }
 
 async function getStreamsForTab(tabId) {
   const all = await loadAllStreams();
-  const list = (all[String(tabId)] || []).filter(
-    (s) => !(s.kind === 'hls' && isSpotifyMediaHost(s.url)),
-  );
-  return consolidateHlsStreams(list).sort((a, b) => detectionRank(b) - detectionRank(a));
+  const list = [
+    ...(all[MANUAL_TAB] || []),
+    ...(all[String(tabId)] || []),
+  ];
+  return visibleStreams(list);
 }
 
 function notifyStreamsUpdated(tabId) {
@@ -596,6 +606,91 @@ async function checkYtDlpAvailable() {
   }
 }
 
+/**
+ * One-shot native request (metadata/search) over a native messaging port.
+ *
+ * @param {object} message
+ * @param {number} [timeoutMs]
+ * @returns {Promise<object>}
+ */
+function nativeRequest(message, timeoutMs = 45000) {
+  return new Promise((resolve, reject) => {
+    const api = globalThis.browser ?? globalThis.chrome;
+    if (!api?.runtime?.connectNative) {
+      reject(new Error('Native messaging is not supported'));
+      return;
+    }
+    let port;
+    try {
+      port = api.runtime.connectNative('com.stream_save.ytdlp');
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    let settled = false;
+    let timer = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        port.disconnect();
+      } catch {
+        // ignore
+      }
+      fn(value);
+    };
+    timer = setTimeout(
+      () => finish(reject, new Error('Native host timed out')),
+      timeoutMs,
+    );
+    port.onMessage.addListener((msg) => {
+      if (settled) return;
+      if (msg.type === 'error') {
+        finish(reject, new Error(msg.error || 'Native host error'));
+        return;
+      }
+      if (msg.type === 'metadata' || msg.type === 'search') {
+        finish(resolve, msg);
+      }
+    });
+    port.onDisconnect.addListener((p) => {
+      if (settled) return;
+      const err = (p || port)?.error || api.runtime?.lastError;
+      finish(
+        reject,
+        new Error(err?.message || 'Native host disconnected'),
+      );
+    });
+    try {
+      port.postMessage(message);
+    } catch (err) {
+      finish(reject, err);
+    }
+  });
+}
+
+/**
+ * Adapter passed to inspectSource()/searchSources() so the popup sees real
+ * titles, thumbnails, and format lists when the bridge is connected.
+ */
+function nativeInspectorAdapter(settings) {
+  if (settings?.useYtDlp === false) return null;
+  const proxy = formatProxyUrl(settings?.proxy) || '';
+  return {
+    metadata: (payload, opts = {}) =>
+      nativeRequest(
+        { action: 'metadata', ...payload, proxy },
+        opts.timeoutMs || 45000,
+      ),
+    search: (payload, opts = {}) =>
+      nativeRequest(
+        { action: 'search', ...payload, proxy },
+        opts.timeoutMs || 180000,
+      ),
+  };
+}
+
 function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
   return new Promise((resolve, reject) => {
     const api = globalThis.browser ?? globalThis.chrome;
@@ -678,16 +773,23 @@ function downloadViaYtDlp({ job, url, format, quality, settings, signal }) {
     const proxyUrl = formatProxyUrl(settings.proxy);
 
     const isPlaylistJob = job.kind === 'youtube-playlist';
+    const isYtJob =
+      job.kind === 'youtube' || job.kind === 'youtube-playlist';
     const targetUrl = isPlaylistJob
       ? (job.playlistUrl || job.pageUrl || url)
-      : cleanYoutubeWatchUrl(job.pageUrl || url, false);
+      : isYtJob
+        ? cleanYoutubeWatchUrl(job.pageUrl || url, false)
+        : (job.pageUrl || url);
 
     port.postMessage({
       action: 'download',
       jobId: job.id,
       url: targetUrl,
       format,
-      quality: quality || job.selectedVariantUrl || undefined,
+      quality: isYtJob
+        ? quality || job.selectedVariantUrl || undefined
+        : undefined,
+      formatId: isYtJob ? undefined : job.selectedVariantUrl || undefined,
       proxy: proxyUrl,
       downloadPlaylist: isPlaylistJob,
       playlist: isPlaylistJob,
@@ -863,6 +965,26 @@ async function runJob(job) {
           title: job.title,
         });
       }
+    } else if (streamKind === 'platform' || streamKind === 'generic') {
+      const ytdlpInfo =
+        settings.useYtDlp !== false
+          ? await checkYtDlpAvailable()
+          : { available: false };
+      if (!ytdlpInfo.available) {
+        const detail = ytdlpInfo?.error ? ` (${ytdlpInfo.error})` : '';
+        throw new Error(
+          `yt-dlp native host is required for this link${detail}. ` +
+            'Install yt-dlp/ffmpeg and reconnect the host in Settings.',
+        );
+      }
+      result = await downloadViaYtDlp({
+        job,
+        url: job.pageUrl || job.url,
+        format: job.format,
+        quality: '',
+        settings,
+        signal,
+      });
     } else if (streamKind === 'progressive' || streamKind === 'audio') {
       result = await downloadProgressive(job.url, settings, signal, {
         jobId: job.id,
@@ -1406,7 +1528,15 @@ async function handleMessage(message, sender) {
     }
 
     case MSG.GET_STREAMS: {
-      if (tabId == null) return { ok: true, streams: [], tabId: null, watching: watchingEnabled };
+      if (tabId == null) {
+        const all = await loadAllStreams();
+        return {
+          ok: true,
+          streams: visibleStreams(all[MANUAL_TAB] || []),
+          tabId: null,
+          watching: watchingEnabled,
+        };
+      }
       const streams = await getStreamsForTab(tabId);
       const settings = await getSettingsCached();
       const ytdlpInfo = await checkYtDlpAvailable().catch(() => ({ available: false }));
@@ -1423,6 +1553,11 @@ async function handleMessage(message, sender) {
 
     case MSG.CLEAR_STREAMS: {
       if (tabId != null) await clearStreamsForTab(tabId);
+      const all = await loadAllStreams();
+      if (all[MANUAL_TAB]) {
+        delete all[MANUAL_TAB];
+        await saveAllStreams(all);
+      }
       return { ok: true, tabId };
     }
 
@@ -1585,6 +1720,56 @@ async function handleMessage(message, sender) {
         watchingTabs.clear();
       }
       return { ok: true, watching: watchingEnabled };
+    }
+
+    case MSG.INSPECT_SOURCE: {
+      const raw = String(message.url || '').trim();
+      if (!raw) return { ok: false, error: 'url required' };
+      const settings = await getSettingsCached();
+      try {
+        const source = await inspectSource(raw, {
+          native: nativeInspectorAdapter(settings),
+          proxy: formatProxyUrl(settings.proxy) || '',
+        });
+        const stream = {
+          ...source,
+          url: source.url || raw,
+          pageUrl: source.pageUrl || source.url || raw,
+          title: source.title || raw,
+          tabId: MANUAL_TAB,
+          detectedAt: Date.now(),
+          source: 'manual',
+          downloadable: source.downloadable !== false,
+          availableFormats: source.formats || [],
+        };
+        await addStream(MANUAL_TAB, stream);
+        notifyStreamsUpdated(MANUAL_TAB);
+        return { ok: true, source, stream };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    case MSG.SEARCH_SOURCES: {
+      const query = String(message.query || '').trim();
+      if (!query) return { ok: false, error: 'query required' };
+      const settings = await getSettingsCached();
+      try {
+        const results = await searchSources(query, {
+          native: nativeInspectorAdapter(settings),
+          limit: Math.max(1, Math.min(25, Number(message.limit) || 10)),
+          includeAdult: !!message.includeAdult,
+        });
+        return { ok: true, results };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     }
 
     case MSG.INSPECT_PLAYLIST: {

@@ -22,7 +22,7 @@ It installs `stream-save` and `yt-dlp` to `~/.local/bin`. Set `PREFIX` to change
 the destination and `STREAM_SAVE_VERSION` to pin a release:
 
 ```bash
-curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.4.1 sh
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" STREAM_SAVE_VERSION=0.5.0 sh
 ```
 
 Then run `stream-save --tui`. Windows users can download
@@ -32,6 +32,8 @@ for requirements.
 
 ## Features
 
+- **Paste any link** — a shared platform resolver reads real yt-dlp metadata (title, thumbnail, containers, heights) for YouTube, Vimeo, TikTok, Twitch, SoundCloud, Bandcamp, and hundreds of other sites
+- **Cross-platform search** — type a title in the popup, use `--search` in the CLI/TUI, or send a title to the bot to search YouTube, SoundCloud, and site search pages
 - **Scan / Reload** — scan the page without reload, or reload once to catch fresh traffic
 - **Smart detection** — HLS (`.m3u8` + heuristics), progressive MP4/WebM, DASH (detect-only), DOM/player sources
 - **Quality picker** — choose a variant from master playlists (e.g. 1080p · 5.2 Mbps)
@@ -49,6 +51,20 @@ for requirements.
 - **Parallel segment fetch** — concurrent downloads with retries and cancel support
 - **Shared engine + CLI/TUI** — the same engine runs in the extension and in a dependency-free terminal client
 - **Standalone release binaries** — Linux x64 and Windows x64 builds with `yt-dlp` bundled
+
+## Supported platforms
+
+Direct HLS/progressive media, YouTube, and Spotify work out of the box. Any URL
+yt-dlp supports can be pasted into the popup, CLI, or bot — for example Vimeo,
+Dailymotion, Twitch, Rumble, Odysee, Bilibili, SoundCloud, Bandcamp, Mixcloud,
+TikTok, Instagram, Facebook, X, Reddit, Pinterest, Threads, and Telegram.
+Platform links use a native metadata pass, so the quality menu reflects the
+real heights, bitrates, and containers instead of guessed values.
+
+Adult platforms are registered as a separate opt-in category
+(**Settings → Detection → Include adult platforms in search**, or `--adult` on
+the CLI). DRM services such as Deezer, Tidal, Apple Music, and Amazon Music are
+detected but cannot be downloaded. Respect each site's terms and copyright law.
 
 ## Screenshots
 
@@ -68,6 +84,8 @@ The shared engine is also available from the terminal:
 npm run tui -- https://cdn.example/master.m3u8    # full-screen TUI
 npm run cli -- https://cdn.example/master.m3u8    # classic prompt CLI
 npm run tui -- https://cdn.example/master.m3u8 --list
+npm run tui -- https://vimeo.com/123456789 -q 1080p -f mp4 --out-dir ~/Downloads -y
+npm run tui -- --search "lofi mix" -f mp3 --out-dir ~/Downloads -y
 npm run tui -- <url> --quality 720p --format mp4 --out ./movie.mp4 --yes
 npm run tui -- https://www.youtube.com/watch?v=... --chapters -f mp3 --out-dir ~/Downloads -y
 npm run tui -- https://a.test/v1 https://b.test/v2 --jobs 2 --out-dir ~/Downloads -y
@@ -258,8 +276,10 @@ docker run -d --name stream-save-bot --restart unless-stopped \
   stream-save-bot
 ```
 
-Commands: `/start`, `/help`, `/quality [720p]`, `/format [mp3]`, `/cancel`,
-`/version`, `/id`. Long polling needs no inbound ports. Telegram's cloud Bot API
+Commands: `/start`, `/help`, `/search <query>`, `/quality [720p]`,
+`/format [mp3]`, `/cancel`, `/version`, `/id`. Send a title (not a URL) and the
+bot searches YouTube/SoundCloud/site search pages for you. Long polling needs no
+inbound ports. Telegram's cloud Bot API
 caps bot uploads at 50 MB; lower the quality or use audio for longer videos. For
 servers without Docker, `npm run build:bot` produces a `stream-save-bot` binary
 (also attached to releases) that only needs Python 3 and ffmpeg. See the
@@ -287,7 +307,7 @@ npx web-ext run --source-dir .
 
 ## Usage
 
-1. Open a page that plays an HLS video.
+1. Open a page that plays an HLS video, or paste any video/music link into the **Add** bar at the top of the popup (or type a title to search).
 2. Click the extension icon.
 3. Press **Scan** (no reload) or **Reload** once, or just play the video while **Listening** is on.
 4. Pick **Quality** and **Format**, then **Download** — the popup switches to the **Queue** tab with progress.

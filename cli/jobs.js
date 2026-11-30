@@ -203,7 +203,14 @@ export function buildBackgroundArgs({
  */
 export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeInfo }) {
   return async function runJob(entry, { signal, onProgress }) {
-    const source = await inspectSource(entry.url, { fetchImpl, headers });
+    const source = await inspectSource(entry.url, {
+      fetchImpl,
+      headers,
+      native,
+      proxy: opts.proxy || '',
+      cookiesFromBrowser: opts.cookiesFromBrowser || '',
+      playerClient: opts.playerClient || '',
+    });
     const refererHeaders = sourceRefererHeaders(source, headers);
     const jobFetch = refererHeaders
       ? withFetchHeaders(fetchImpl, refererHeaders)
@@ -300,6 +307,36 @@ export function createQueueJobRunner({ opts, native, fetchImpl, headers, nativeI
                 chapterIndex: chapter.index ?? 0,
               }
             : {}),
+        },
+        { onProgress, signal },
+      );
+      return {
+        path: result.path || entry.outDir,
+        filename: result.filename || '',
+        bytes: Number(result.bytes) || 0,
+        count: Number(result.count) || 1,
+      };
+    }
+
+    if (source.kind === 'platform' || source.kind === 'generic') {
+      const format =
+        entry.format || opts.format || source.defaultFormat || source.formats[0];
+      const qualityId =
+        entry.qualityId ||
+        (opts.quality ? pickQuality(source, opts.quality)?.id || '' : '');
+      const result = await native.download(
+        {
+          jobId,
+          url: source.webpageUrl || source.url,
+          format,
+          formatId: qualityId || '',
+          quality: /^\d{3,4}p$/.test(qualityId) ? qualityId : '',
+          outputDir: entry.outDir,
+          proxy: opts.proxy || '',
+          cookiesFromBrowser: opts.cookiesFromBrowser || '',
+          playerClient: opts.playerClient || '',
+          title: entry.title || source.title || '',
+          downloadPlaylist: opts.playlist === true,
         },
         { onProgress, signal },
       );
