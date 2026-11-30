@@ -5,15 +5,15 @@
 # `stream-save` plus the bundled `yt-dlp` into PREFIX.
 #
 # Usage:
-#   curl -fsSL https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | sh
-#   wget -qO- https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | sh
+#   wget -qO- https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | sh
 #
 # Environment:
 #   PREFIX               install directory (default: ~/.local/bin)
 #   STREAM_SAVE_VERSION  release to install, e.g. 0.3.2 or v0.3.2 (default: latest)
 set -eu
 
-REPO="v4g4b0nd-0x76/browser-video-downloader"
+REPO="v4g4b0nd-0x76/stream-downloader"
 VERSION="${STREAM_SAVE_VERSION:-latest}"
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 

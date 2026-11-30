@@ -9,10 +9,10 @@ the latest release to `~/.local/bin` with a single command:
 
 ```bash
 # curl
-curl -fsSL https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | sh
 
 # wget
-wget -qO- https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | sh
+wget -qO- https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | sh
 ```
 
 The installer detects your CPU, downloads the matching archive, and runs the
@@ -23,14 +23,14 @@ Options are passed as environment variables before `sh`:
 
 ```bash
 # install somewhere else
-curl -fsSL https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" sh
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | PREFIX="$HOME/bin" sh
 
 # pin a release instead of latest
-curl -fsSL https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases/latest/download/install.sh | STREAM_SAVE_VERSION=0.3.2 sh
+curl -fsSL https://github.com/v4g4b0nd-0x76/stream-downloader/releases/latest/download/install.sh | STREAM_SAVE_VERSION=0.3.2 sh
 ```
 
 Windows: download `stream-save-windows-x64.zip` from
-[releases](https://github.com/v4g4b0nd-0x76/browser-video-downloader/releases) and
+[releases](https://github.com/v4g4b0nd-0x76/stream-downloader/releases) and
 run `install-binary.ps1` (installs to `%USERPROFILE%\bin`). macOS and other
 architectures build from source with `npm run build:binary` (Node 20+).
 
